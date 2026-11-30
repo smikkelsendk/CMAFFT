@@ -8,7 +8,7 @@ CC      ?= gcc
 CFLAGS  ?= -O3
 # Upstream-derived files are built without extra warnings until they are
 # refactored; new modules are built with -Wall -Wextra.
-NEW     = cli seqio scoring matrices kmer tree halfmtx progressive dpalign
+NEW     = cli seqio scoring matrices kmer tree halfmtx progressive dpalign fftalign
 MYCFLAGS = -std=c99 -ffp-contract=off $(CFLAGS)
 NEWFLAGS = -std=gnu99 -ffp-contract=off -Wall -Wextra $(CFLAGS)
 LDLIBS  = -lm -lpthread
@@ -52,6 +52,10 @@ $(BUILD)/unit/diff_align11: tests/unit/diff_align11.c $(UPOBJ) $(BUILD)/obj/scor
 	$(CC) -std=gnu99 -ffp-contract=off -w -Denablemultithread -I$(UPSTREAM) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 $(BUILD)/unit/diff_profile: tests/unit/diff_profile.c $(UPOBJ) $(BUILD)/obj/scoring.o $(BUILD)/obj/matrices.o $(BUILD)/obj/dpalign.o
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu99 -ffp-contract=off -w -Denablemultithread -I$(UPSTREAM) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
+$(BUILD)/unit/diff_falign: tests/unit/diff_falign.c $(UPOBJ) $(BUILD)/obj/scoring.o $(BUILD)/obj/matrices.o $(BUILD)/obj/dpalign.o $(BUILD)/obj/fftalign.o
 	@mkdir -p $(dir $@)
 	$(CC) -std=gnu99 -ffp-contract=off -w -Denablemultithread -I$(UPSTREAM) $(CFLAGS) -o $@ $^ $(LDLIBS)
 

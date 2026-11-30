@@ -6,6 +6,7 @@
  * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
  */
 #include "dpalign.h"
+#include "dpalign_ws.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,32 +17,7 @@
 #define TERMGAPFAC_EX 0.0
 #define MAXRESULTLEN 5000000   /* upstream's N */
 
-struct dp_workspace {
-	/* pairwise (dp_align11) buffers, sized for lengths up to len1 x len2 */
-	int len1, len2;
-	double *w1, *w2, *match, *initverticalw, *lastverticalw, *m;
-	int *mp;
-	char *mseq1, *mseq2;
-	int **ijp;          /* traceback, (len1+10) x (len2+10) */
-	int ijp1, ijp2;
-	double (*amino_dyn)[256];   /* letter-indexed copy of the dynamic matrix */
 
-	/* profile (dp_align_profile) buffers; orlgth1/2 follow A__align's
-	 * growth rule because profile reuse is disabled on every regrowth */
-	struct {
-		int orlgth1, orlgth2, nalpha;
-		double *w1, *w2, *match, *initverticalw, *lastverticalw, *m;
-		int *mp;
-		double *ogcp1, *ogcp1o, *ogcp2, *ogcp2o, *fgcp1, *fgcp1o, *fgcp2, *fgcp2o;
-		double **cpmx1, **cpmx2;
-		double *gapfreq1, *gapfreq2;
-		double **doublework;   /* sparse copy of the second profile */
-		int **intwork;
-		int nwork;
-		double *scarr;
-		int previousfirstlen, previousicyc, previousfirstmem, previouscall;
-	} pf;
-};
 
 static void *xmalloc( size_t n )
 {
@@ -115,6 +91,7 @@ static void free_profile( dp_workspace *ws )
 void dp_workspace_free( dp_workspace *ws )
 {
 	if( !ws ) return;
+	fft_state_free( ws->fft );
 	free_profile( ws );
 	free_pair( ws );
 	free_ijp( ws );

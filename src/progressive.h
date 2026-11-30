@@ -12,6 +12,7 @@ typedef struct {
 	int nevermemsave;   /* never switch to the linear-memory aligner */
 	int outgap;         /* score terminal gaps (0 = MAFFT's default -O) */
 	int unweighted;     /* --unweight: all sequence weights 1.0 */
+	int legacygapcost;  /* --leavegappyregion */
 } progressive_opts;
 
 void progressive_opts_default( progressive_opts *o );

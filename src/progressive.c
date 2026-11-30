@@ -34,6 +34,7 @@ void progressive_opts_default( progressive_opts *o )
 	o->nevermemsave = 0;
 	o->outgap = 0;
 	o->unweighted = 0;
+	o->legacygapcost = 0;
 }
 
 static void strip_gaps( char *out, const char *in )
@@ -206,7 +207,15 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 			if( alg == 'M' )
 				Falign_udpari_long( NULL, NULL, dynamicmtx, mseq1, mseq2, effarr1, effarr2, NULL, NULL, clus1, clus2, *alloclen, fftlog+m1 );
 			else
-				Falign( NULL, NULL, dynamicmtx, mseq1, mseq2, effarr1, effarr2, NULL, NULL, clus1, clus2, *alloclen, fftlog+m1, NULL, 0, NULL );
+			{
+				dp_fft_args fa;
+				memset( &fa, 0, sizeof fa );
+				fa.dyn = (double (*)[26])sc->n_dis_consweight_multi;
+				fa.outgap = o->outgap;
+				fa.fftscore = 1;
+				fa.legacygapcost = o->legacygapcost;
+				dp_falign( ws, sc, &fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, fftlog+m1 );
+			}
 		}
 		else
 		{

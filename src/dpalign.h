@@ -53,6 +53,22 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
                          char **seq1, char **seq2, double *eff1, double *eff2,
                          int icyc, int jcyc, int alloclen );
 
+/* Arguments of the FFT-anchored aligner. */
+typedef struct {
+	double (*dyn)[26];
+	int outgap;             /* score terminal gaps at the group ends */
+	int fftscore;           /* protein signal from polarity/volume (1) */
+	int legacygapcost;
+	int kobetsubunkatsu;    /* no FFT: cut at the given segment centres (dvtditr) */
+	int fftkeika;
+} dp_fft_args;
+
+/* FFT-anchored group alignment (MAFFT's Falign, algorithm 'A').  *fftlog
+ * receives the number of anchors used.  Returns the summed score. */
+double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
+                  char **seq1, char **seq2, double *eff1, double *eff2,
+                  int clus1, int clus2, int alloclen, int *fftlog );
+
 /* Free a profile-cache entry produced through cpmxresult. */
 void dp_profile_cache_free( double **entry );
 

@@ -434,6 +434,7 @@ static void stage_args_to_opts( const argvec *av, scoring_opts *so, progressive_
 			case 'X': po->sueff = atof( v ); i++; break;
 			case 'O': po->outgap = 0; break;
 			case 'u': po->unweighted = 1; break;
+			case 'L': po->legacygapcost = 1; break;
 			case 'q': case 's': case 'W': case 'C': case 'x': i++; break;
 			default: break;
 		}
