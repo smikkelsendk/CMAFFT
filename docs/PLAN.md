@@ -123,9 +123,28 @@ green after every step:
 
 ### M1 progress
 
-- Phase 1 (commit `28b9c9e`): `cmafft` runs FFT-NS-1/2 and NW-NS in one
-  process; `cli.c` replaces `mafft.tmpl` for these options, `seqio.c`
-  replaces `f2cl`. 29/29 cases identical; about 2x faster end to end than the
-  script, because there are no temp files or extra processes.
-- Phase 2a (commit `381eb7d`): 64k → 28k lines.
-- Phase 2b / 3: next.
+- Phase 1 (`28b9c9e`): `cmafft` runs FFT-NS-1/2 and NW-NS in one process;
+  `cli.c` replaces `mafft.tmpl` for these options, `seqio.c` replaces `f2cl`.
+- Phase 2a (`381eb7d`): unifdef + linker GC, 64k -> 28k lines.
+- Phase 3, done:
+  - `scoring.c` / `matrices.c` replace `constants()` (`8805840`), verified by
+    `tests/unit/diff_scoring.c` against upstream over 2048 settings.
+  - `kmer.c`, `tree.c`, `progressive.c` and the input parser in `seqio.c`
+    replace the disttbfast driver (`ba9578e`); legacy code that became
+    unreachable was removed, 28k -> 19k lines (`7839acf`).
+- Phase 3, remaining: the group-to-group aligners and their helpers
+  (`Falign.c`, `fft*.c`, `Salignmm.c` A__align, `Galign11.c` G__align11,
+  `MSalignmm.c`, `tddis.c`, `mltaln9.c`), which still read globals set by
+  `legacy_bridge.c`. They get explicit `scoring` / workspace parameters
+  next; then `legacy_bridge.c`, `disttbfast.c`, `defs.c` and `mltaln.h`
+  can go.
+
+### Verification status
+
+- `make test`: 29/29 M1 regression cases byte-identical.
+- `make unit`: scoring differential test, 152M checks, 0 mismatches.
+- `tools/fuzz_compare.py`: random inputs and option combinations vs.
+  upstream; 2100+ cases identical. It found two real bugs (`--unweight`
+  ignored; memsave switch not reaching the kernels), both fixed.
+- A 4 x 33 kb nucleotide input exercises the memsave aligner (MSalignmm);
+  identical with and without `--nofft`.
