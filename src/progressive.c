@@ -5,13 +5,15 @@
  * merging along the tree, and (for FFT-NS-2) a second round with distances
  * taken from the first alignment.
  *
- * The group-to-group aligners (Falign, A__align, G__align11, MSalignmm)
- * are still the legacy implementations; they read the scoring setup from
- * the globals filled by scoring_export_legacy().
+ * Group-to-group alignment uses the global-free ports in dpalign.c,
+ * fftalign.c and msalign.c.
  *
  * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
  */
-#include "mltaln.h"   /* legacy kernels and their globals */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "progressive.h"
 #include "kmer.h"
 #include "tree.h"
@@ -113,22 +115,11 @@ static void msa_distances( const scoring *sc, int nseq, char **aln, const int *s
 
 /* ---- merging along the tree (treebase) --------------------------------- */
 
-static void kernel_cleanup( void )
-{
-	/* the legacy aligners keep buffers and "previous call" state in statics */
-	Falign( NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, NULL, NULL, 0, NULL );
-	Falign_udpari_long( NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, NULL );
-	Falign_givenanchors( NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, NULL );
-	A__align( NULL, 0, 0, NULL, NULL, NULL, NULL, 0, 0, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0, -1, -1, NULL, NULL, NULL, 0.0, 0.0 );
-	D__align( NULL,  NULL, NULL, NULL, NULL, 0, 0, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, 0, 0 );
-	G__align11( NULL, NULL, NULL, 0, 0, 0 );
-}
-
 /* Group of sequences for one side of a merge: pointers into aseq and
  * normalised weights (fastconjuction_noname). */
 static int gather( const int *members, char **aseq, char **mseq, double *peff, const double *eff, double *oritotal )
 {
-	int k;
+	int k, m;
 	double total = 0.0;
 	for( k=0; members[k] != -1; k++ )
 	{
@@ -137,7 +128,7 @@ static int gather( const int *members, char **aseq, char **mseq, double *peff, c
 		total += peff[k];
 	}
 	*oritotal = total;
-	for( int m=0; m<k; m++ ) peff[m] /= total;
+	for( m=0; m<k; m++ ) peff[m] /= total;
 	return k;
 }
 
@@ -145,6 +136,7 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
                               char **aseq, int *alloclen, const guide_step *steps, const double *eff )
 {
 	dp_workspace *ws = dp_workspace_new();
+	double (*dyn)[26] = (double (*)[26])sc->n_dis_consweight_multi;
 	double *effarr1 = xcalloc( nseq, sizeof( double ) );
 	double *effarr2 = xcalloc( nseq, sizeof( double ) );
 	char **mseq1 = xcalloc( nseq, sizeof( char * ) );
@@ -152,10 +144,16 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 	int *fftlog = xcalloc( nseq, sizeof( int ) );
 	double ***cpmxhist = xcalloc( nseq, sizeof( double ** ) );
 	int **members = guide_tree_members( nseq, steps );
-	double **dynamicmtx = n_dis_consweight_multi;   /* legacy copy of sc->n_dis_consweight_multi */
+	int memsave = 0;   /* switched on for the rest of this tree once a group gets very long */
+	dp_fft_args fa;
 	int l, i;
 
-	newgapstr = "-";
+	memset( &fa, 0, sizeof fa );
+	fa.dyn = dyn;
+	fa.outgap = o->outgap;
+	fa.fftscore = 1;
+	fa.legacygapcost = o->legacygapcost;
+
 	for( l=0; l<nseq; l++ ) fftlog[l] = 1;
 
 	for( l=0; l<nseq-1; l++ )
@@ -170,6 +168,7 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 		int len1 = (int)strlen( aseq[m1] ), len2 = (int)strlen( aseq[m2] );
 		int clus1, clus2, ffttry;
 		double orieff1, orieff2;
+		dp_profile_args pa;
 
 		if( *alloclen < len1 + len2 )
 		{
@@ -188,64 +187,48 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 
 		if( l < 500 || l % 100 == 0 ) fprintf( stderr, "\rSTEP % 5d / %d ", l+1, nseq-1 );
 
-		/* switch to the linear-memory aligner for very long sequences;
-		 * the legacy kernels read the global 'alg' */
-		if( !o->nevermemsave && alg != 'M' && ( len1 > 30000 || len2 > 30000 ) )
+		if( !o->nevermemsave && !memsave && ( len1 > 30000 || len2 > 30000 ) )
 		{
 			fprintf( stderr, "\nlen1=%d, len2=%d, Switching to the memsave mode.\n", len1, len2 );
-			alg = 'M';
-			if( commonIP ) FreeIntMtx( commonIP );
-			commonIP = NULL;
-			commonAlloc1 = 0;
-			commonAlloc2 = 0;
+			memsave = 1;
 		}
+
+		dp_profile_args_default( &pa, sc, dyn );
+		pa.headgp = pa.tailgp = o->outgap;
+		pa.firstmem = mem0[0];
+		pa.calledbyfulltreebase = 1;
+		pa.cpmxchild0 = cpmxchild0;
+		pa.cpmxchild1 = cpmxchild1;
+		pa.cpmxresult = cpmxhist + l;
+		pa.orieff1 = orieff1;
+		pa.orieff2 = orieff2;
+		pa.legacygapcost = o->legacygapcost;
 
 		ffttry = ( nlen[m1] > clus1 && nlen[m2] > clus2 );
 		if( o->force_fft || ( o->use_fft && ffttry ) )
 		{
 			if( l < 500 || l % 100 == 0 ) fprintf( stderr, " f\b\b" );
-			if( alg == 'M' )
-				Falign_udpari_long( NULL, NULL, dynamicmtx, mseq1, mseq2, effarr1, effarr2, NULL, NULL, clus1, clus2, *alloclen, fftlog+m1 );
+			if( memsave )
+				dp_falign_long( ws, sc, &fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, fftlog+m1 );
 			else
-			{
-				dp_fft_args fa;
-				memset( &fa, 0, sizeof fa );
-				fa.dyn = (double (*)[26])sc->n_dis_consweight_multi;
-				fa.outgap = o->outgap;
-				fa.fftscore = 1;
-				fa.legacygapcost = o->legacygapcost;
 				dp_falign( ws, sc, &fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, fftlog+m1 );
-			}
 		}
 		else
 		{
 			if( l < 500 || l % 100 == 0 ) fprintf( stderr, " d\b\b" );
 			fftlog[m1] = 0;
-			if( alg == 'M' )
-				MSalignmm( dynamicmtx, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, NULL, NULL, NULL, NULL, NULL, 0, NULL, o->outgap, o->outgap, cpmxchild0, cpmxchild1, cpmxhist+l, orieff1, orieff2 );
+			if( memsave )
+				dp_align_profile_memsave( sc, &pa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen );
 			else if( clus1 == 1 && clus2 == 1 )
-				dp_align11( ws, sc, (double (*)[26])sc->n_dis_consweight_multi, mseq1[0], mseq2[0], *alloclen, o->outgap, o->outgap, '-' );
+				dp_align11( ws, sc, dyn, mseq1[0], mseq2[0], *alloclen, o->outgap, o->outgap, '-' );
 			else
-			{
-				dp_profile_args pa;
-				dp_profile_args_default( &pa, sc, (double (*)[26])sc->n_dis_consweight_multi );
-				pa.headgp = pa.tailgp = o->outgap;
-				pa.firstmem = mem0[0];
-				pa.calledbyfulltreebase = 1;
-				pa.cpmxchild0 = cpmxchild0;
-				pa.cpmxchild1 = cpmxchild1;
-				pa.cpmxresult = cpmxhist + l;
-				pa.orieff1 = orieff1;
-				pa.orieff2 = orieff2;
 				dp_align_profile( ws, sc, &pa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen );
-			}
 		}
 		nlen[m1] = 0.5 * ( nlen[m1] + nlen[m2] );
 	}
-	kernel_cleanup();
-	dp_workspace_free( ws );
 
-	for( l=0; l<nseq-1; l++ ) if( cpmxhist[l] ) FreeDoubleMtx( cpmxhist[l] );
+	dp_workspace_free( ws );
+	for( l=0; l<nseq-1; l++ ) dp_profile_cache_free( cpmxhist[l] );
 	free( cpmxhist );
 	guide_tree_members_free( nseq, members );
 	free( effarr1 );
@@ -286,7 +269,6 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 {
 	int i, iguidetree, maxlen = 0, alloclen, nunknown;
 	int *nlen, *order, *selfscore = NULL;
-	char algbackup = alg;   /* legacy global, set by the stage options ('A') */
 	double **mtx, *eff;
 	char **bseq = NULL;
 	guide_step *steps;
@@ -314,9 +296,6 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 
 	if( check_alphabet( sc, nseq, seq ) ) return -1;
 
-	/* the legacy kernels size some buffers from these globals */
-	njob = nseq;
-	nlenmax = maxlen;
 
 	nlen = xcalloc( nseq, sizeof( int ) );
 	for( i=0; i<nseq; i++ ) nlen[i] = (int)strlen( seq[i] );
@@ -332,8 +311,6 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 	for( iguidetree=0; iguidetree<o->nguidetree; iguidetree++ )
 	{
 		int calcpairdists = ( iguidetree != o->nguidetree - 1 );
-
-		alg = algbackup;
 
 		fprintf( stderr, "Constructing a UPGMA tree (efffree=%d) ... ", !calcpairdists );
 		guide_tree_cluster( nseq, mtx, o->sueff, steps );

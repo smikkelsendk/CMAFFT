@@ -69,6 +69,18 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
                   char **seq1, char **seq2, double *eff1, double *eff2,
                   int clus1, int clus2, int alloclen, int *fftlog );
 
+/* Linear-memory profile alignment (MAFFT's MSalignmm), used for very long
+ * sequences.  Same arguments as dp_align_profile (reuse is not used). */
+double dp_align_profile_memsave( const scoring *sc, const dp_profile_args *a, char **seq1, char **seq2,
+                                 double *eff1, double *eff2, int icyc, int jcyc, int alloclen );
+
+/* FFT-anchored alignment for very long sequences (Falign_udpari_long):
+ * more candidate offsets, a 4-channel nucleotide signal, and segments
+ * aligned with dp_align_profile_memsave. */
+double dp_falign_long( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
+                       char **seq1, char **seq2, double *eff1, double *eff2,
+                       int clus1, int clus2, int alloclen, int *fftlog );
+
 /* Free a profile-cache entry produced through cpmxresult. */
 void dp_profile_cache_free( double **entry );
 

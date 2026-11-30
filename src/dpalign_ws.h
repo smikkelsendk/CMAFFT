@@ -34,4 +34,15 @@ struct dp_workspace {
 	struct fft_state *fft;   /* FFT aligner state (fftalign.c), lazily created */
 };
 
+/* helpers shared by the profile aligners (dpalign.c) */
+#include "scoring.h"
+void dpu_cpmx_calc_new( const scoring *sc, char **seq, double **cpmx, const double *eff, int lgth, int clus );
+void dpu_gapcountf( double *freq, char **seq, int nseq, const double *eff, int lgth );
+void dpu_outgapcount( double *freq, int nseq, const char *gappat, const double *eff );
+void dpu_st_OpeningGapCount( double *ogcp, int clus, char **seq, const double *eff, int len );
+void dpu_st_FinalGapCount( double *fgcp, int clus, char **seq, const double *eff, int len );
+void dpu_new_OpeningGapCount( double *ogcp, int clus, char **seq, const double *eff, int len, const char *sgappat );
+void dpu_new_FinalGapCount( double *fgcp, int clus, char **seq, const double *eff, int len, const char *egappat );
+void dpu_gapireru( char *res, const char *ori, const char *gt, char gapchar );
+
 #endif

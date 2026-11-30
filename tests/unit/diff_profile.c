@@ -7,11 +7,12 @@
 #define ALLOC 20000
 
 static char *useq[MAXN], *nseq_[MAXN];
-static int fails = 0, merges = 0;
+static int fails = 0, merges = 0, msmerges = 0;
 
 /* mode: 0 cache (progressive), 1 no cache, 2 terminal-gap patterns,
  *       3 chain with profile reuse */
-static void run( int t, int mode, int n, char nuc, int headgp, int tailgp, int legacy, double shift )
+/* kern: 0 = A__align, 1 = MSalignmm, 2 = random mix per merge */
+static void run( int t, int mode, int n, char nuc, int headgp, int tailgp, int legacy, double shift, int kern )
 {
 	scoring s;
 	test_model m;
@@ -22,7 +23,7 @@ static void run( int t, int mode, int n, char nuc, int headgp, int tailgp, int l
 	double **uhist[MAXN], **nhist[MAXN];
 	char *um1[MAXN], *um2[MAXN], *nm1[MAXN], *nm2[MAXN];
 	static char anc[3000], sg1[MAXN], sg2[MAXN], eg1[MAXN], eg2[MAXN];
-	int len = rndint( 5, t % 10 == 0 ? 600 : 150 );
+	int len = kern ? rndint( 50, 700 ) : rndint( 5, t % 10 == 0 ? 600 : 150 );
 	double total = 0.0;
 
 	test_model_default( &m, nuc );
@@ -85,13 +86,31 @@ static void run( int t, int mode, int n, char nuc, int headgp, int tailgp, int l
 			pa.cpmxchild1 = node[b] >= 0 ? &nhist[node[b]] : NULL;
 			pa.cpmxresult = &nhist[step];
 		}
-		us = A__align( n_dis_consweight_multi, penalty, penalty_ex, um1, um2, ueff1, ueff2, c1, c2, ALLOC, 0, &dum,
-		               mode == 2 ? sg1 : NULL, mode == 2 ? sg2 : NULL, mode == 2 ? eg1 : NULL, mode == 2 ? eg2 : NULL,
-		               NULL, 0, NULL, headgp, tailgp, member[a][0], pa.calledbyfulltreebase,
-		               mode == 0 && node[a] >= 0 ? &uhist[node[a]] : NULL,
-		               mode == 0 && node[b] >= 0 ? &uhist[node[b]] : NULL,
-		               mode == 0 ? &uhist[step] : NULL, o1, o2 );
-		ns = dp_align_profile( ws, &s, &pa, nm1, nm2, neff1, neff2, c1, c2, ALLOC );
+		{
+			int usems = kern == 1 || ( kern == 2 && rnd01() < 0.5 );
+			if( usems && mode == 3 ) usems = 0;   /* MSalignmm has no profile reuse */
+			if( usems )
+			{
+				us = MSalignmm( n_dis_consweight_multi, um1, um2, ueff1, ueff2, c1, c2, ALLOC,
+				                mode == 2 ? sg1 : NULL, mode == 2 ? sg2 : NULL, mode == 2 ? eg1 : NULL, mode == 2 ? eg2 : NULL,
+				                NULL, 0, NULL, headgp, tailgp,
+				                mode == 0 && node[a] >= 0 ? &uhist[node[a]] : NULL,
+				                mode == 0 && node[b] >= 0 ? &uhist[node[b]] : NULL,
+				                mode == 0 ? &uhist[step] : NULL, o1, o2 );
+				ns = dp_align_profile_memsave( &s, &pa, nm1, nm2, neff1, neff2, c1, c2, ALLOC );
+				msmerges++;
+			}
+			else
+			{
+				us = A__align( n_dis_consweight_multi, penalty, penalty_ex, um1, um2, ueff1, ueff2, c1, c2, ALLOC, 0, &dum,
+				               mode == 2 ? sg1 : NULL, mode == 2 ? sg2 : NULL, mode == 2 ? eg1 : NULL, mode == 2 ? eg2 : NULL,
+				               NULL, 0, NULL, headgp, tailgp, member[a][0], pa.calledbyfulltreebase,
+				               mode == 0 && node[a] >= 0 ? &uhist[node[a]] : NULL,
+				               mode == 0 && node[b] >= 0 ? &uhist[node[b]] : NULL,
+				               mode == 0 ? &uhist[step] : NULL, o1, o2 );
+				ns = dp_align_profile( ws, &s, &pa, nm1, nm2, neff1, neff2, c1, c2, ALLOC );
+			}
+		}
 		merges++;
 		for( i=0; i<c1; i++ ) if( strcmp( um1[i], nm1[i] ) ) break;
 		for( j=0; j<c2; j++ ) if( strcmp( um2[j], nm2[j] ) ) break;
@@ -131,8 +150,14 @@ int main( void )
 		int head = rndint( 0, 1 ), tail = rndint( 0, 1 );
 		double shift = 100.0;
 		if( t % 9 == 4 ) { shift = 2.0; head = tail = 1; }
-		run( t, mode, n, nuc, head, tail, t % 6 == 5, shift );
+		run( t, mode, n, nuc, head, tail, t % 6 == 5, shift, 0 );
 	}
-	printf( "diff_profile: %d merges, %d mismatches\n", merges, fails );
+	for( t=0; t<240; t++ )   /* memsave aligner alone and mixed with A__align */
+	{
+		int mode = t % 3;
+		char nuc = t % 3 == 0 ? 'd' : 'p';
+		run( 1000+t, mode, rndint( 2, t % 2 ? 50 : 15 ), nuc, rndint( 0, 1 ), rndint( 0, 1 ), t % 7 == 5, 100.0, 1 + t % 2 );
+	}
+	printf( "diff_profile: %d merges (%d memsave), %d mismatches\n", merges, msmerges, fails );
 	return fails != 0;
 }

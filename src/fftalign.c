@@ -24,6 +24,7 @@
 
 #define PI 3.14159265358979323846
 #define NKOUHO 20
+#define NKOUHO_LONG 500
 #define MAXSEG 100000
 #define SEGMENTSIZE 150
 
@@ -42,7 +43,7 @@ struct fft_state {
 	int localalloclen;        /* nlen the signal buffers are sized for */
 	cplx **seqVector1, **seqVector2, **naiseki, *naisekiNoWa;
 	double *soukan;
-	int *kouho, *cut1, *cut2;
+	int *kouho, *kouho_long, *cut1, *cut2;
 	segment *seg, *seg1, *seg2, **sorted1, **sorted2;
 	double **crossscore;
 	int crossscoresize;
@@ -108,7 +109,7 @@ void fft_state_free( struct fft_state *f )
 	free_cmtx( f->naiseki );
 	free( f->naisekiNoWa );
 	free( f->soukan );
-	free( f->kouho ); free( f->cut1 ); free( f->cut2 );
+	free( f->kouho ); free( f->kouho_long ); free( f->cut1 ); free( f->cut2 );
 	free( f->seg ); free( f->seg1 ); free( f->seg2 );
 	free( f->sorted1 ); free( f->sorted2 );
 	free_dmtx( f->crossscore, f->crossscoresize );
@@ -230,6 +231,21 @@ static void seq_vec_5( const scoring *sc, cplx *result, double incr, const char 
 		/* code 20 ('B') reads upstream's zero-filled polarity[20]/volume[20] */
 		result->R += incr * ( n < 20 ? sc->polarity[n] : 0.0 );
 		result->I += incr * ( n < 20 ? sc->volume[n] : 0.0 );
+	}
+}
+
+/* nucleotide signal of the long-sequence mode: a/t on the real axis,
+ * g/c on the imaginary axis */
+static void seq_vec_4( cplx *result, double incr, const char *seq )
+{
+	char c;
+	for( ; *seq; result++ )
+	{
+		c = *seq++;
+		if( c == 'a' ) result->R += incr;
+		else if( c == 't' ) result->R -= incr;
+		else if( c == 'g' ) result->I += incr;
+		else if( c == 'c' ) result->I -= incr;
 	}
 }
 
@@ -542,6 +558,43 @@ static void commongappick( int nseq, char **seq )
 
 /* ---- driver ------------------------------------------------------------- */
 
+static struct fft_state *get_state( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa )
+{
+	struct fft_state *f;
+	if( ws->fft ) return ws->fft;
+	ws->fft = f = xcalloc( 1, sizeof( struct fft_state ) );
+	f->kouho = xcalloc( NKOUHO, sizeof( int ) );
+	f->kouho_long = xcalloc( NKOUHO_LONG, sizeof( int ) );
+	f->cut1 = xcalloc( MAXSEG, sizeof( int ) );
+	f->cut2 = xcalloc( MAXSEG, sizeof( int ) );
+	f->seg = xcalloc( MAXSEG, sizeof( segment ) );
+	f->seg1 = xcalloc( MAXSEG, sizeof( segment ) );
+	f->seg2 = xcalloc( MAXSEG, sizeof( segment ) );
+	f->sorted1 = xcalloc( MAXSEG, sizeof( segment * ) );
+	f->sorted2 = xcalloc( MAXSEG, sizeof( segment * ) );
+	if( sc->scoremtx == -1 ) f->n20or4or2 = 1;
+	else if( fa->fftscore ) f->n20or4or2 = 1;
+	else f->n20or4or2 = 20;
+	return f;
+}
+
+/* signal buffers for transforms of length nlen */
+static void grow_signal( struct fft_state *f, int nlen )
+{
+	if( f->localalloclen >= nlen ) return;
+	free_cmtx( f->seqVector1 );
+	free_cmtx( f->seqVector2 );
+	free_cmtx( f->naiseki );
+	free( f->naisekiNoWa );
+	free( f->soukan );
+	f->naisekiNoWa = xcalloc( nlen, sizeof( cplx ) );
+	f->naiseki = alloc_cmtx( f->n20or4or2, nlen );
+	f->seqVector1 = alloc_cmtx( f->n20or4or2+1, nlen+1 );
+	f->seqVector2 = alloc_cmtx( f->n20or4or2+1, nlen+1 );
+	f->soukan = xcalloc( nlen+1, sizeof( double ) );
+	f->localalloclen = nlen;
+}
+
 double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
                   char **seq1, char **seq2, double *eff1, double *eff2,
                   int clus1, int clus2, int alloclen, int *fftlog )
@@ -553,23 +606,7 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 	double totalscore;
 	dp_profile_args pa;
 
-	if( !ws->fft )
-	{
-		ws->fft = xcalloc( 1, sizeof( struct fft_state ) );
-		f = ws->fft;
-		f->kouho = xcalloc( NKOUHO, sizeof( int ) );
-		f->cut1 = xcalloc( MAXSEG, sizeof( int ) );
-		f->cut2 = xcalloc( MAXSEG, sizeof( int ) );
-		f->seg = xcalloc( MAXSEG, sizeof( segment ) );
-		f->seg1 = xcalloc( MAXSEG, sizeof( segment ) );
-		f->seg2 = xcalloc( MAXSEG, sizeof( segment ) );
-		f->sorted1 = xcalloc( MAXSEG, sizeof( segment * ) );
-		f->sorted2 = xcalloc( MAXSEG, sizeof( segment * ) );
-		if( sc->scoremtx == -1 ) f->n20or4or2 = 1;
-		else if( fa->fftscore ) f->n20or4or2 = 1;
-		else f->n20or4or2 = 20;
-	}
-	f = ws->fft;
+	f = get_state( ws, sc, fa );
 
 	len1 = (int)strlen( seq1[0] );
 	len2 = (int)strlen( seq2[0] );
@@ -603,23 +640,7 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 	tmpptr1 = xcalloc( clus1, sizeof( char * ) );
 	tmpptr2 = xcalloc( clus2, sizeof( char * ) );
 
-	if( f->localalloclen < nlen )
-	{
-		if( !fa->kobetsubunkatsu )
-		{
-			free_cmtx( f->seqVector1 );
-			free_cmtx( f->seqVector2 );
-			free_cmtx( f->naiseki );
-			free( f->naisekiNoWa );
-			free( f->soukan );
-			f->naisekiNoWa = xcalloc( nlen, sizeof( cplx ) );
-			f->naiseki = alloc_cmtx( f->n20or4or2, nlen );
-			f->seqVector1 = alloc_cmtx( f->n20or4or2+1, nlen+1 );
-			f->seqVector2 = alloc_cmtx( f->n20or4or2+1, nlen+1 );
-			f->soukan = xcalloc( nlen+1, sizeof( double ) );
-		}
-		f->localalloclen = nlen;
-	}
+	if( !fa->kobetsubunkatsu ) grow_signal( f, nlen );
 
 	for( j=0; j<clus1; j++ ) strcpy( tmpseq1[j], seq1[j] );
 	for( j=0; j<clus2; j++ ) strcpy( tmpseq2[j], seq2[j] );
@@ -808,6 +829,283 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 		if( totallen + nlen > alloclen )
 		{
 			fprintf( stderr, "totallen=%d +  nlen=%d > alloclen = %d\n", totallen, nlen, alloclen );
+			fprintf( stderr, "LENGTH OVER in Falign\n " );
+			exit( 1 );
+		}
+		for( j=0; j<clus1; j++ ) strcat( result1[j], tmpres1[j] );
+		for( j=0; j<clus2; j++ ) strcat( result2[j], tmpres2[j] );
+		totallen += nlen;
+	}
+
+	for( j=0; j<clus1; j++ ) strcpy( seq1[j], result1[j] );
+	for( j=0; j<clus2; j++ ) strcpy( seq2[j], result2[j] );
+
+	for( j=0; j<clus1; j++ ) { free( result1[j] ); free( tmpres1[j] ); free( tmpseq1[j] ); }
+	for( j=0; j<clus2; j++ ) { free( result2[j] ); free( tmpres2[j] ); free( tmpseq2[j] ); }
+	free( result1 ); free( result2 ); free( tmpres1 ); free( tmpres2 ); free( tmpseq1 ); free( tmpseq2 );
+	free( sgap1 ); free( egap1 ); free( sgap2 ); free( egap2 );
+	free( tmpptr1 ); free( tmpptr2 );
+	return totalscore;
+}
+
+double dp_falign_long( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
+                       char **seq1, char **seq2, double *eff1, double *eff2,
+                       int clus1, int clus2, int alloclen, int *fftlog )
+{
+	struct fft_state *f = get_state( ws, sc, fa );
+	int i, j, k, l, m, maxk, nlen, nlen2, nlentmp, len1, len2, lag, tmpint, count, count0, totallen, headgp, tailgp;
+	int nkouho = 0;
+	char **result1, **result2, **tmpres1, **tmpres2, **tmpptr1, **tmpptr2, **tmpseq1, **tmpseq2;
+	char *sgap1, *egap1, *sgap2, *egap2;
+	int *cut1 = f->cut1, *cut2 = f->cut2;
+	double totalscore;
+	dp_profile_args pa;
+
+	len1 = (int)strlen( seq1[0] );
+	len2 = (int)strlen( seq2[0] );
+	nlentmp = len1 > len2 ? len1 : len2;
+	nlen = 1;
+	while( nlentmp >= nlen ) nlen <<= 1;
+	nlen2 = nlen/2;
+
+	result1 = xcalloc( clus1, sizeof( char * ) );
+	result2 = xcalloc( clus2, sizeof( char * ) );
+	tmpres1 = xcalloc( clus1, sizeof( char * ) );
+	tmpres2 = xcalloc( clus2, sizeof( char * ) );
+	tmpseq1 = xcalloc( clus1, sizeof( char * ) );
+	tmpseq2 = xcalloc( clus2, sizeof( char * ) );
+	for( j=0; j<clus1; j++ )
+	{
+		result1[j] = xcalloc( alloclen+1, 1 );
+		tmpres1[j] = xcalloc( alloclen+1, 1 );
+		tmpseq1[j] = xcalloc( nlen+1, 1 );
+	}
+	for( j=0; j<clus2; j++ )
+	{
+		result2[j] = xcalloc( alloclen+1, 1 );
+		tmpres2[j] = xcalloc( alloclen+1, 1 );
+		tmpseq2[j] = xcalloc( nlen+1, 1 );
+	}
+	sgap1 = xcalloc( clus1+1, 1 );
+	egap1 = xcalloc( clus1+1, 1 );
+	sgap2 = xcalloc( clus2+1, 1 );
+	egap2 = xcalloc( clus2+1, 1 );
+	tmpptr1 = xcalloc( clus1, sizeof( char * ) );
+	tmpptr2 = xcalloc( clus2, sizeof( char * ) );
+
+	if( !fa->kobetsubunkatsu ) grow_signal( f, nlen );
+
+	for( j=0; j<clus1; j++ ) strcpy( tmpseq1[j], seq1[j] );
+	for( j=0; j<clus2; j++ ) strcpy( tmpseq2[j], seq2[j] );
+
+	if( !fa->kobetsubunkatsu )
+	{
+		int nch = f->n20or4or2;
+		for( j=0; j<nch; j++ ) memset( f->seqVector1[j], 0, nlen * sizeof( cplx ) );
+		if( sc->scoremtx == -1 )
+			for( i=0; i<clus1; i++ ) seq_vec_4( f->seqVector1[0], eff1[i], tmpseq1[i] );
+		else if( fa->fftscore )
+			for( i=0; i<clus1; i++ ) seq_vec_5( sc, f->seqVector1[0], eff1[i], tmpseq1[i] );
+		else
+			for( i=0; i<clus1; i++ ) seq_vec_3( sc, f->seqVector1, nch, eff1[i], tmpseq1[i] );
+
+		for( j=0; j<nch; j++ ) memset( f->seqVector2[j], 0, nlen * sizeof( cplx ) );
+		if( sc->scoremtx == -1 )
+			for( i=0; i<clus2; i++ ) seq_vec_4( f->seqVector2[0], eff2[i], tmpseq2[i] );
+		else if( fa->fftscore )
+			for( i=0; i<clus2; i++ ) seq_vec_5( sc, f->seqVector2[0], eff2[i], tmpseq2[i] );
+		else
+			for( i=0; i<clus2; i++ ) seq_vec_3( sc, f->seqVector2, nch, eff2[i], tmpseq2[i] );
+
+		for( j=0; j<nch; j++ )
+		{
+			fft( f, nlen, f->seqVector2[j] );
+			fft( f, nlen, f->seqVector1[j] );
+		}
+		for( k=0; k<nch; k++ )
+			for( l=0; l<nlen; l++ )
+			{
+				cplx *x = f->seqVector1[k]+l, *y = f->seqVector2[k]+l, *v = f->naiseki[k]+l;
+				v->R =  x->R * y->R + x->I * y->I;
+				v->I = -x->R * y->I + x->I * y->R;
+			}
+		for( l=0; l<nlen; l++ )
+		{
+			f->naisekiNoWa[l].R = 0.0;
+			f->naisekiNoWa[l].I = 0.0;
+			for( k=0; k<nch; k++ )
+			{
+				f->naisekiNoWa[l].R += f->naiseki[k][l].R;
+				f->naisekiNoWa[l].I += f->naiseki[k][l].I;
+			}
+		}
+		fft( f, -nlen, f->naisekiNoWa );
+		for( m=0; m<=nlen2; m++ ) f->soukan[m] = f->naisekiNoWa[nlen2-m].R;
+		for( m=nlen2+1; m<nlen; m++ ) f->soukan[m] = f->naisekiNoWa[nlen+nlen2-m].R;
+		nkouho = get_kouho( f->kouho_long, NKOUHO_LONG, f->soukan, nlen );
+	}
+
+	count = 0;
+	if( fa->kobetsubunkatsu )
+	{
+		maxk = 1;
+		f->kouho_long[0] = 0;
+	}
+	else
+		maxk = nkouho;
+
+	for( k=0; k<maxk; k++ )
+	{
+		lag = f->kouho_long[k];
+		if( lag <= -len1 || len2 <= lag ) continue;
+		for( i=0; i<clus1; i++ ) tmpptr1[i] = lag > 0 ? seq1[i] : seq1[i] - lag;
+		for( i=0; i<clus2; i++ ) tmpptr2[i] = lag > 0 ? seq2[i] + lag : seq2[i];
+		tmpint = alignable_region( f, sc, clus1, clus2, tmpptr1, tmpptr2, eff1, eff2, f->seg+count );
+		if( count+tmpint > MAXSEG-3 ) { fprintf( stderr, "TOO MANY SEGMENTS.\n" ); exit( 1 ); }
+		while( tmpint-- > 0 )
+		{
+			segment *s0 = f->seg + count, *s1 = f->seg1 + count, *s2 = f->seg2 + count;
+			if( lag > 0 )
+			{
+				s1->start = s0->start; s1->end = s0->end; s1->center = s0->center; s1->score = s0->score;
+				s2->start = s0->start + lag; s2->end = s0->end + lag; s2->center = s0->center + lag; s2->score = s0->score;
+			}
+			else
+			{
+				s1->start = s0->start - lag; s1->end = s0->end - lag; s1->center = s0->center - lag; s1->score = s0->score;
+				s2->start = s0->start; s2->end = s0->end; s2->center = s0->center; s2->score = s0->score;
+			}
+			s1->pair = s2;
+			s2->pair = s1;
+			count++;
+		}
+	}
+
+	for( i=0; i<count; i++ )
+	{
+		f->sorted1[i] = &f->seg1[i];
+		f->sorted2[i] = &f->seg2[i];
+	}
+	merge_sort( f, 0, count-1, f->sorted1 );
+	merge_sort( f, 0, count-1, f->sorted2 );
+	for( i=0; i<count; i++ ) f->sorted1[i]->number = i;
+	for( i=0; i<count; i++ ) f->sorted2[i]->number = i;
+
+	if( fa->kobetsubunkatsu )
+	{
+		for( i=0; i<count; i++ )
+		{
+			cut1[i+1] = f->sorted1[i]->center;
+			cut2[i+1] = f->sorted2[i]->center;
+		}
+		cut1[0] = 0;
+		cut2[0] = 0;
+		cut1[count+1] = len1;
+		cut2[count+1] = len2;
+		count += 2;
+	}
+	else if( count < 5000 )
+	{
+		if( f->crossscoresize < count+2 )
+		{
+			free_dmtx( f->crossscore, f->crossscoresize );
+			f->crossscoresize = count+2;
+			f->crossscore = alloc_dmtx( f->crossscoresize, f->crossscoresize );
+		}
+		for( i=0; i<count+2; i++ ) for( j=0; j<count+2; j++ ) f->crossscore[i][j] = 0.0;
+		for( i=0; i<count; i++ )
+		{
+			f->crossscore[f->seg1[i].number+1][f->seg1[i].pair->number+1] = f->seg1[i].score;
+			cut1[i+1] = f->sorted1[i]->center;
+			cut2[i+1] = f->sorted2[i]->center;
+		}
+		f->crossscore[0][0] = 10000000.0;
+		cut1[0] = 0;
+		cut2[0] = 0;
+		f->crossscore[count+1][count+1] = 10000000.0;
+		cut1[count+1] = len1;
+		cut2[count+1] = len2;
+		count += 2;
+		block_align( f, sc->penalty, cut1, cut2, f->crossscore, &count );
+	}
+	else
+	{
+		/* too many anchors for the DP: greedy chaining */
+		fprintf( stderr, "\nMany anchors were found. The upper-level DP is skipped.\n\n" );
+		cut1[0] = 0;
+		cut2[0] = 0;
+		count0 = 0;
+		for( i=0; i<count; i++ )
+		{
+			segment *sg = f->sorted1[i];
+			if( sg->center > cut1[count0] && sg->pair->center > cut2[count0] )
+			{
+				count0++;
+				cut1[count0] = sg->center;
+				cut2[count0] = sg->pair->center;
+			}
+			else if( i && sg->score > f->sorted1[i-1]->score )
+			{
+				if( sg->center > cut1[count0-1] && sg->pair->center > cut2[count0-1] )
+				{
+					cut1[count0] = sg->center;
+					cut2[count0] = sg->pair->center;
+				}
+			}
+		}
+		cut1[count0+1] = len1;
+		cut2[count0+1] = len2;
+		count = count0 + 2;
+	}
+
+	totallen = 0;
+	for( j=0; j<clus1; j++ ) result1[j][0] = 0;
+	for( j=0; j<clus2; j++ ) result2[j][0] = 0;
+	totalscore = 0.0;
+	*fftlog = -1;
+
+	dp_profile_args_default( &pa, sc, fa->dyn );
+	pa.sgap1 = sgap1; pa.sgap2 = sgap2; pa.egap1 = egap1; pa.egap2 = egap2;
+	pa.legacygapcost = fa->legacygapcost;
+	pa.gapchar = '-';
+
+	for( i=0; i<count-1; i++ )
+	{
+		*fftlog += 1;
+		headgp = ( i == 0 ) ? fa->outgap : 1;
+		tailgp = ( i == count-2 ) ? fa->outgap : 1;
+
+		if( cut1[i] ) for( j=0; j<clus1; j++ ) sgap1[j] = seq1[j][cut1[i]-1];
+		else          for( j=0; j<clus1; j++ ) sgap1[j] = 'o';
+		if( cut2[i] ) for( j=0; j<clus2; j++ ) sgap2[j] = seq2[j][cut2[i]-1];
+		else          for( j=0; j<clus2; j++ ) sgap2[j] = 'o';
+		if( cut1[i+1] != len1 ) for( j=0; j<clus1; j++ ) egap1[j] = seq1[j][cut1[i+1]];
+		else                    for( j=0; j<clus1; j++ ) egap1[j] = 'o';
+		if( cut2[i+1] != len2 ) for( j=0; j<clus2; j++ ) egap2[j] = seq2[j][cut2[i+1]];
+		else                    for( j=0; j<clus2; j++ ) egap2[j] = 'o';
+
+		for( j=0; j<clus1; j++ )
+		{
+			strncpy( tmpres1[j], seq1[j]+cut1[i], cut1[i+1]-cut1[i] );
+			tmpres1[j][cut1[i+1]-cut1[i]] = 0;
+		}
+		if( fa->kobetsubunkatsu && fa->fftkeika ) commongappick( clus1, tmpres1 );
+		for( j=0; j<clus2; j++ )
+		{
+			if( cut2[i+1]-cut2[i] <= 0 )
+				fprintf( stderr, "### cut2[i+1]=%d, cut2[i]=%d\n", cut2[i+1], cut2[i] );
+			strncpy( tmpres2[j], seq2[j]+cut2[i], cut2[i+1]-cut2[i] );
+			tmpres2[j][cut2[i+1]-cut2[i]] = 0;
+		}
+		if( fa->kobetsubunkatsu && fa->fftkeika ) commongappick( clus2, tmpres2 );
+
+		pa.headgp = headgp;
+		pa.tailgp = tailgp;
+		totalscore += dp_align_profile_memsave( sc, &pa, tmpres1, tmpres2, eff1, eff2, clus1, clus2, alloclen );
+
+		nlen = (int)strlen( tmpres1[0] );
+		if( totallen + nlen > alloclen )
+		{
 			fprintf( stderr, "LENGTH OVER in Falign\n " );
 			exit( 1 );
 		}

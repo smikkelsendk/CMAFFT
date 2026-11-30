@@ -508,6 +508,7 @@ void dp_profile_args_default( dp_profile_args *a, const scoring *sc, double dyn[
 	a->cache_ok = 1;
 }
 
+
 void dp_profile_cache_free( double **entry )
 {
 	int i;
@@ -525,7 +526,7 @@ static double **alloc_rows( int n, int len )
 }
 
 /* residue profile: cpmx[code][column] = summed weights */
-static void cpmx_calc_new( const scoring *sc, char **seq, double **cpmx, const double *eff, int lgth, int clus )
+void dpu_cpmx_calc_new( const scoring *sc, char **seq, double **cpmx, const double *eff, int lgth, int clus )
 {
 	int i, j, k;
 	for( j=0; j<sc->nalphabets; j++ ) for( i=0; i<lgth; i++ ) cpmx[j][i] = 0.0;
@@ -550,7 +551,7 @@ static void cpmx_calc_add( const scoring *sc, char **seq, double **cpmx, const d
 	}
 }
 
-static void gapcountf( double *freq, char **seq, int nseq, const double *eff, int lgth )
+void dpu_gapcountf( double *freq, char **seq, int nseq, const double *eff, int lgth )
 {
 	int i, j;
 	for( i=0; i<lgth; i++ )
@@ -573,7 +574,7 @@ static void gapcountadd( double *freq, char **seq, int nseq, const double *eff, 
 	}
 }
 
-static void outgapcount( double *freq, int nseq, const char *gappat, const double *eff )
+void dpu_outgapcount( double *freq, int nseq, const char *gappat, const double *eff )
 {
 	int j;
 	double fr = 0.0;
@@ -582,7 +583,7 @@ static void outgapcount( double *freq, int nseq, const char *gappat, const doubl
 }
 
 /* weighted counts of gap openings / gap ends per column */
-static void st_OpeningGapCount( double *ogcp, int clus, char **seq, const double *eff, int len )
+void dpu_st_OpeningGapCount( double *ogcp, int clus, char **seq, const double *eff, int len )
 {
 	int i, j, gc, gb;
 	double *fpt;
@@ -621,7 +622,7 @@ static void st_OpeningGapAdd( double *ogcp, int clus, char **seq, const double *
 	ogcp[len] = 0.0;
 }
 
-static void st_FinalGapCount( double *fgcp, int clus, char **seq, const double *eff, int len )
+void dpu_st_FinalGapCount( double *fgcp, int clus, char **seq, const double *eff, int len )
 {
 	int i, j, gc, gb;
 	double *fpt;
@@ -665,7 +666,7 @@ static void st_FinalGapAdd( double *fgcp, int clus, char **seq, const double *ef
 	if( gb && !gc ) *fpt += feff;
 }
 
-static void new_OpeningGapCount( double *ogcp, int clus, char **seq, const double *eff, int len, const char *sgappat )
+void dpu_new_OpeningGapCount( double *ogcp, int clus, char **seq, const double *eff, int len, const char *sgappat )
 {
 	int i, j, gc, gb;
 	double *fpt;
@@ -686,7 +687,7 @@ static void new_OpeningGapCount( double *ogcp, int clus, char **seq, const doubl
 	}
 }
 
-static void new_FinalGapCount( double *fgcp, int clus, char **seq, const double *eff, int len, const char *egappat )
+void dpu_new_FinalGapCount( double *fgcp, int clus, char **seq, const double *eff, int len, const char *egappat )
 {
 	int i, j, gc, gb;
 	double *fpt;
@@ -859,7 +860,7 @@ static void createfgresult( double **gapfresult, int limk, double eff1, double e
 }
 
 /* insert gaps into ori following the gap table */
-static void gapireru( char *res, const char *ori, const char *gt, char gapchar )
+void dpu_gapireru( char *res, const char *ori, const char *gt, char gapchar )
 {
 	char g;
 	while( ( g = *gt++ ) )
@@ -995,7 +996,7 @@ static double traceback_profile( double *lasthorizontalw, double *lastverticalw,
 		}
 	}
 	else
-		for( i=0; i<icyc; i++ ) gapireru( mseq1[i], seq1[i], gaptable1, gapchar );
+		for( i=0; i<icyc; i++ ) dpu_gapireru( mseq1[i], seq1[i], gaptable1, gapchar );
 
 	if( *ngap2 == 0 && reuseprofiles )
 		;
@@ -1009,7 +1010,7 @@ static double traceback_profile( double *lasthorizontalw, double *lastverticalw,
 		}
 	}
 	else
-		for( j=0; j<jcyc; j++ ) gapireru( mseq2[j], seq2[j], gaptable2, gapchar );
+		for( j=0; j<jcyc; j++ ) dpu_gapireru( mseq2[j], seq2[j], gaptable2, gapchar );
 
 	*gt1 = gaptable1;
 	*gt2 = gaptable2;
@@ -1183,14 +1184,14 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 		else
 		{
 			cpmx1pt = &ws->pf.cpmx1;
-			cpmx_calc_new( sc, seq1, *cpmx1pt, eff1, lgth1, icyc );
+			dpu_cpmx_calc_new( sc, seq1, *cpmx1pt, eff1, lgth1, icyc );
 			gapfreq1pt = ws->pf.gapfreq1;
-			gapcountf( gapfreq1pt, seq1, icyc, eff1, lgth1 );
+			dpu_gapcountf( gapfreq1pt, seq1, icyc, eff1, lgth1 );
 			for( i=0; i<lgth1; i++ ) gapfreq1pt[i] = 1.0 - gapfreq1pt[i];
 			ogcp1opt = ws->pf.ogcp1o;
 			fgcp1opt = ws->pf.fgcp1o;
-			st_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1 );
-			st_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1 );
+			dpu_st_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1 );
+			dpu_st_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1 );
 		}
 		if( a->cpmxchild1 && *a->cpmxchild1 )
 		{
@@ -1202,14 +1203,14 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 		else
 		{
 			cpmx2pt = &ws->pf.cpmx2;
-			cpmx_calc_new( sc, seq2, *cpmx2pt, eff2, lgth2, jcyc );
+			dpu_cpmx_calc_new( sc, seq2, *cpmx2pt, eff2, lgth2, jcyc );
 			gapfreq2pt = ws->pf.gapfreq2;
-			gapcountf( gapfreq2pt, seq2, jcyc, eff2, lgth2 );
+			dpu_gapcountf( gapfreq2pt, seq2, jcyc, eff2, lgth2 );
 			for( i=0; i<lgth2; i++ ) gapfreq2pt[i] = 1.0 - gapfreq2pt[i];
 			ogcp2opt = ws->pf.ogcp2o;
 			fgcp2opt = ws->pf.fgcp2o;
-			st_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2 );
-			st_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2 );
+			dpu_st_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2 );
+			dpu_st_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2 );
 		}
 		headgapfreq1 = 1.0;
 		headgapfreq2 = 1.0;
@@ -1230,19 +1231,19 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 		if( reuseprofiles )
 			cpmx_calc_add( sc, seq1, *cpmx1pt, eff1, lgth1, icyc );
 		else
-			cpmx_calc_new( sc, seq1, *cpmx1pt, eff1, lgth1, icyc );
-		cpmx_calc_new( sc, seq2, *cpmx2pt, eff2, lgth2, jcyc );
+			dpu_cpmx_calc_new( sc, seq1, *cpmx1pt, eff1, lgth1, icyc );
+		dpu_cpmx_calc_new( sc, seq2, *cpmx2pt, eff2, lgth2, jcyc );
 
 		if( a->sgap1 )
 		{
-			new_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1, a->sgap1 );
-			new_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1, a->egap1 );
-			new_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2, a->sgap2 );
-			new_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2, a->egap2 );
-			outgapcount( &headgapfreq1, icyc, a->sgap1, eff1 );
-			outgapcount( &headgapfreq2, jcyc, a->sgap2, eff2 );
-			outgapcount( gapfreq1pt+lgth1, icyc, a->egap1, eff1 );
-			outgapcount( gapfreq2pt+lgth2, jcyc, a->egap2, eff2 );
+			dpu_new_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1, a->sgap1 );
+			dpu_new_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1, a->egap1 );
+			dpu_new_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2, a->sgap2 );
+			dpu_new_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2, a->egap2 );
+			dpu_outgapcount( &headgapfreq1, icyc, a->sgap1, eff1 );
+			dpu_outgapcount( &headgapfreq2, jcyc, a->sgap2, eff2 );
+			dpu_outgapcount( gapfreq1pt+lgth1, icyc, a->egap1, eff1 );
+			dpu_outgapcount( gapfreq2pt+lgth2, jcyc, a->egap2, eff2 );
 		}
 		else
 		{
@@ -1253,11 +1254,11 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 			}
 			else
 			{
-				st_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1 );
-				st_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1 );
+				dpu_st_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1 );
+				dpu_st_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1 );
 			}
-			st_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2 );
-			st_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2 );
+			dpu_st_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2 );
+			dpu_st_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2 );
 			headgapfreq1 = 0.0;
 			headgapfreq2 = 0.0;
 			gapfreq1pt[lgth1] = 0.0;
@@ -1269,8 +1270,8 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 			if( reuseprofiles )
 				gapcountadd( gapfreq1pt, seq1, icyc, eff1, lgth1 );
 			else
-				gapcountf( gapfreq1pt, seq1, icyc, eff1, lgth1 );
-			gapcountf( gapfreq2pt, seq2, jcyc, eff2, lgth2 );
+				dpu_gapcountf( gapfreq1pt, seq1, icyc, eff1, lgth1 );
+			dpu_gapcountf( gapfreq2pt, seq2, jcyc, eff2, lgth2 );
 			for( i=0; i<lgth1+1; i++ ) gapfreq1pt[i] = 1.0 - gapfreq1pt[i];
 			for( i=0; i<lgth2+1; i++ ) gapfreq2pt[i] = 1.0 - gapfreq2pt[i];
 			headgapfreq1 = 1.0 - headgapfreq1;

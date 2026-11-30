@@ -8,7 +8,7 @@
 
 static int fails = 0, merges = 0, anchored = 0;
 
-static void run( int t, int n, char nuc, int og, int legacy )
+static void run( int t, int n, char nuc, int og, int legacy, int longmode )
 {
 	scoring s;
 	test_model m;
@@ -27,7 +27,7 @@ static void run( int t, int n, char nuc, int og, int legacy )
 	if( t % 5 == 1 ) { m.gop = -2000; m.gep = -100; }
 	setup_both( &m, &s, 0, NULL );
 	outgap = og;
-	alg = 'A';
+	alg = longmode ? 'M' : 'A';
 	kobetsubunkatsu = 0;
 	fftkeika = 0;
 	legacygapcost = legacy;
@@ -70,8 +70,16 @@ static void run( int t, int n, char nuc, int og, int legacy )
 		for( i=0; i<c1; i++ ) { ueff1[i] /= o1; neff1[i] /= o1; }
 		for( i=0; i<c2; i++ ) { ueff2[i] /= o2; neff2[i] /= o2; }
 
-		us = Falign( NULL, NULL, n_dis_consweight_multi, um1, um2, ueff1, ueff2, NULL, NULL, c1, c2, ALLOC, &ufl, NULL, 0, NULL );
-		ns = dp_falign( ws, &s, &fa, nm1, nm2, neff1, neff2, c1, c2, ALLOC, &nfl );
+		if( longmode )
+		{
+			us = Falign_udpari_long( NULL, NULL, n_dis_consweight_multi, um1, um2, ueff1, ueff2, NULL, NULL, c1, c2, ALLOC, &ufl );
+			ns = dp_falign_long( ws, &s, &fa, nm1, nm2, neff1, neff2, c1, c2, ALLOC, &nfl );
+		}
+		else
+		{
+			us = Falign( NULL, NULL, n_dis_consweight_multi, um1, um2, ueff1, ueff2, NULL, NULL, c1, c2, ALLOC, &ufl, NULL, 0, NULL );
+			ns = dp_falign( ws, &s, &fa, nm1, nm2, neff1, neff2, c1, c2, ALLOC, &nfl );
+		}
 		merges++;
 		if( ufl > 0 ) anchored++;
 		for( i=0; i<c1; i++ ) if( strcmp( um1[i], nm1[i] ) ) break;
@@ -88,6 +96,7 @@ static void run( int t, int n, char nuc, int og, int legacy )
 		nnode--;
 	}
 	Falign( NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, NULL, NULL, 0, NULL );
+	Falign_udpari_long( NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0, NULL );
 	for( i=0; i<n; i++ ) { free( useq[i] ); free( nseq[i] ); }
 	dp_workspace_free( ws );
 	upstream_teardown();
@@ -97,7 +106,9 @@ int main( void )
 {
 	int t;
 	for( t=0; t<300; t++ )
-		run( t, rndint( 2, t % 5 == 0 ? 35 : 12 ), t % 3 == 0 ? 'd' : 'p', t % 2, t % 7 == 3 );
+		run( t, rndint( 2, t % 5 == 0 ? 35 : 12 ), t % 3 == 0 ? 'd' : 'p', t % 2, t % 7 == 3, 0 );
+	for( t=0; t<120; t++ )
+		run( 1000+t, rndint( 2, 10 ), t % 2 == 0 ? 'd' : 'p', t % 2, t % 5 == 3, 1 );
 	printf( "diff_falign: %d merges (%d with anchors), %d mismatches\n", merges, anchored, fails );
 	return fails != 0;
 }

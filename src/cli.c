@@ -16,7 +16,6 @@
 #include "seqio.h"
 #include "scoring.h"
 #include "progressive.h"
-#include "legacy_bridge.h"
 
 #define CMAFFT_VERSION "v7.526 (cmafft)"
 
@@ -518,9 +517,6 @@ int main( int argc, char **argv )
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
 		so.seqtype = seqtype;
 		if( scoring_init( &sc, &so, in.n, in.seq ) ) exit( 1 );
-
-		/* the legacy alignment kernels still read globals */
-		legacy_kernel_globals( av.n, av.v, &sc );
 
 		rc = progressive_align( &po, &sc, in.n, in.seq, &alnseq, &order );
 		if( rc != 0 ) exit( 1 );
