@@ -1,0 +1,88 @@
+# Regression cases: <name> | <mafft arguments>
+# $D expands to the test data directory.  Each case's stdout is compared
+# byte for byte against tests/expected/<name>.out, which was produced by
+# upstream MAFFT (see tests/run_tests.sh --generate).
+#
+# Tier "core" = the strategies cmafft must support first.
+
+# --- strategies on protein ------------------------------------------------
+fftns1_p_small        | --retree 1 $D/p_small.fa
+fftns2_p_small        | $D/p_small.fa
+fftns2_p_med          | $D/p_med.fa
+fftns2_p_large        | $D/p_large.fa
+fftns2_p_long         | $D/p_long.fa
+fftnsi_p_small        | --maxiterate 1000 $D/p_small.fa
+fftnsi_p_med          | --maxiterate 1000 $D/p_med.fa
+fftnsi2_p_med         | --maxiterate 2 $D/p_med.fa
+nwns_p_med            | --retree 2 --nofft $D/p_med.fa
+nwnsi_p_small         | --retree 2 --nofft --maxiterate 1000 $D/p_small.fa
+linsi_p_tiny          | --localpair --maxiterate 1000 $D/p_tiny.fa
+linsi_p_small         | --localpair --maxiterate 1000 $D/p_small.fa
+linsi_p_med           | --localpair --maxiterate 1000 $D/p_med.fa
+linsi_p_diverged      | --localpair --maxiterate 1000 $D/p_diverged.fa
+lins1_p_small         | --localpair $D/p_small.fa
+ginsi_p_small         | --globalpair --maxiterate 1000 $D/p_small.fa
+ginsi_p_diverged      | --globalpair --maxiterate 1000 $D/p_diverged.fa
+gins1_p_small         | --globalpair $D/p_small.fa
+einsi_p_flanked       | --genafpair --ep 0 --maxiterate 1000 $D/p_flanked.fa
+auto_p_small          | --auto $D/p_small.fa
+auto_p_large          | --auto $D/p_large.fa
+parttree_p_large      | --parttree $D/p_large.fa
+dpparttree_p_large    | --dpparttree $D/p_large.fa
+
+# --- rhodopsin sample shipped with upstream -------------------------------
+fftns2_rhodopsin      | $D/rhodopsin.fa
+fftnsi_rhodopsin      | --maxiterate 1000 $D/rhodopsin.fa
+linsi_rhodopsin       | --localpair --maxiterate 1000 $D/rhodopsin.fa
+ginsi_rhodopsin       | --globalpair --maxiterate 1000 $D/rhodopsin.fa
+
+# --- nucleotide ------------------------------------------------------------
+fftns2_d_small        | $D/d_small.fa
+fftns2_d_med          | $D/d_med.fa
+fftns2_d_long         | $D/d_long.fa
+fftnsi_d_med          | --maxiterate 1000 $D/d_med.fa
+linsi_d_small         | --localpair --maxiterate 1000 $D/d_small.fa
+ginsi_d_small         | --globalpair --maxiterate 1000 $D/d_small.fa
+auto_d_med            | --auto $D/d_med.fa
+kimura_d_small        | --kimura 1 $D/d_small.fa
+adjdir_d_revcomp      | --adjustdirection $D/d_revcomp.fa
+adjdiracc_d_revcomp   | --adjustdirectionaccurately $D/d_revcomp.fa
+rna_lower             | $D/r_lower.fa
+rna_lower_preserve    | --preservecase $D/r_lower.fa
+
+# --- scoring options -------------------------------------------------------
+bl45_p_small          | --bl 45 $D/p_small.fa
+bl80_p_small          | --bl 80 $D/p_small.fa
+jtt_p_small           | --jtt 200 $D/p_small.fa
+tm_p_small            | --tm 200 $D/p_small.fa
+opep_p_small          | --op 2.0 --ep 0.2 $D/p_small.fa
+amino_forced          | --amino $D/p_small.fa
+nuc_forced            | --nuc $D/d_small.fa
+sixmer_p_med          | --6merpair $D/p_med.fa
+unweight_p_small      | --localpair --maxiterate 1000 --unweight $D/p_small.fa
+
+# --- tree / ordering -------------------------------------------------------
+reorder_p_med         | --reorder $D/p_med.fa
+reorder_linsi_p_small | --reorder --localpair --maxiterate 1000 $D/p_small.fa
+
+# --- adding sequences ------------------------------------------------------
+add_p                 | --add $D/add_new.fa $D/add_base.aln
+add_keeplen_p         | --add $D/add_new.fa --keeplength $D/add_base.aln
+addfrag_p             | --addfragments $D/add_frags.fa $D/add_base.aln
+addfrag_keeplen_p     | --addfragments $D/add_frags.fa --keeplength $D/add_base.aln
+addlong_p             | --addlong $D/add_new.fa $D/add_base.aln
+addfull_p             | --addfull $D/add_new.fa $D/add_base.aln
+
+# --- output formats --------------------------------------------------------
+clustal_p_small       | --clustalout $D/p_small.fa
+phylip_p_small        | --phylipout $D/p_small.fa
+linelen_p_small       | --linelength 100 $D/p_small.fa
+
+# --- edge cases ------------------------------------------------------------
+edge_single           | $D/e_single.fa
+edge_identical        | $D/e_identical.fa
+edge_short            | $D/e_short.fa
+edge_messy            | $D/e_messy.fa
+edge_messy_anysymbol  | --anysymbol $D/e_messy.fa
+edge_dna_ambig        | $D/e_dna_ambig.fa
+edge_linsi_identical  | --localpair --maxiterate 1000 $D/e_identical.fa

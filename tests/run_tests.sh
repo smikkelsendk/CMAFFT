@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Run the regression cases in tests/cases.txt.
+#
+#   tests/run_tests.sh [options] [MAFFT_COMMAND]
+#
+#   -g        generate: write tests/expected/ from MAFFT_COMMAND (the oracle)
+#   -j N      run N cases in parallel (default: number of CPUs)
+#   -k REGEX  only run cases whose name matches REGEX
+#   -v        print a diff for failing cases
+#
+# MAFFT_COMMAND defaults to ./build/cmafft.  Every case is run with
+# --thread 0 equivalent defaults (single threaded) so results are
+# deterministic.  The exit code of the command and its stdout are compared;
+# stderr is kept in tests/out/ for inspection only.
+set -u
+export LC_ALL=C
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+
+generate=0 jobs=$(nproc) filter=. verbose=0
+while getopts "gj:k:v" o; do
+	case $o in
+	g) generate=1 ;;
+	j) jobs=$OPTARG ;;
+	k) filter=$OPTARG ;;
+	v) verbose=1 ;;
+	*) sed -n '2,13p' "$0"; exit 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
+cmd=${1:-$root/build/cmafft}
+
+if [ $generate = 1 ]; then outdir=$here/expected; else outdir=$here/out; fi
+mkdir -p "$outdir"
+export D=$here/data CMD=$cmd OUTDIR=$outdir
+
+run_case() {
+	name=$1 args=$2
+	start=$(date +%s.%N)
+	# Arguments come from our own cases.txt; eval expands $D.
+	eval "\"\$CMD\" $args" >"$OUTDIR/$name.out" 2>"$OUTDIR/$name.err" </dev/null
+	echo $? >"$OUTDIR/$name.rc"
+	end=$(date +%s.%N)
+	echo "$end - $start" | bc >"$OUTDIR/$name.time"
+}
+export -f run_case
+
+grep -vE '^\s*(#|$)' "$here/cases.txt" |
+	sed -E 's/^\s*([^ |]+)\s*\|\s*(.*)$/\1\t\2/' |
+	awk -F'\t' -v f="$filter" '$1 ~ f' >"$outdir/.cases"
+
+ncase=$(wc -l <"$outdir/.cases")
+echo "running $ncase cases with $cmd ($jobs parallel)"
+tr '\t' '\0' <"$outdir/.cases" | tr '\n' '\0' |
+	xargs -0 -n 2 -P "$jobs" bash -c 'run_case "$0" "$1"'
+
+if [ $generate = 1 ]; then
+	rm -f "$outdir"/*.err
+	echo "expected outputs written to $outdir"
+	exit 0
+fi
+
+pass=0 fail=0 failed=()
+total_ref=0 total_new=0
+while IFS=$'\t' read -r name args; do
+	exp=$here/expected
+	if cmp -s "$exp/$name.out" "$outdir/$name.out" && cmp -s "$exp/$name.rc" "$outdir/$name.rc"; then
+		pass=$((pass + 1)) status=ok
+	else
+		fail=$((fail + 1)) status=FAIL failed+=("$name")
+	fi
+	tr=$(cat "$exp/$name.time" 2>/dev/null || echo 0)
+	tn=$(cat "$outdir/$name.time")
+	total_ref=$(echo "$total_ref + $tr" | bc) total_new=$(echo "$total_new + $tn" | bc)
+	printf "%-4s %-24s ref %7.2fs  new %7.2fs\n" "$status" "$name" "$tr" "$tn"
+	if [ $status = FAIL ] && [ $verbose = 1 ]; then
+		diff "$exp/$name.out" "$outdir/$name.out" | head -20
+		echo "rc: expected $(cat "$exp/$name.rc") got $(cat "$outdir/$name.rc")"
+	fi
+done <"$outdir/.cases"
+
+printf "\n%d passed, %d failed  (total time ref %.1fs, new %.1fs)\n" $pass $fail "$total_ref" "$total_new"
+[ $fail = 0 ] || { echo "failed: ${failed[*]}"; exit 1; }

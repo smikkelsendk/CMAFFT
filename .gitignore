@@ -1,0 +1,7 @@
+# upstream reference sources and local install (not part of this repo)
+/mafft-upstream/
+/ref/
+/build/
+/tests/out/
+*.o
+/cmafft

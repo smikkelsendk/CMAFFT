@@ -1,0 +1,103 @@
+# cmafft — porting plan
+
+Goal: a single C binary, `cmafft`, that produces **byte-identical** output to
+upstream MAFFT for the supported strategies, with no shell script, no helper
+programs, no temp files and no global mutable state.
+
+Upstream reference: `mafft-upstream/` (GitLab `sysimm/mafft`, commit
+`0a2319b`, 2025-12-11), installed locally in `ref/`.  Both are git-ignored.
+
+## Scope
+
+In: FFT-NS-1/2, FFT-NS-i, NW-NS(-i), L-INS-i/1, G-INS-i/1, E-INS-i,
+`--auto`, `--add`/`--addfragments`/`--addlong`/`--addfull`/`--keeplength`,
+`--adjustdirection(accurately)`, `--parttree`/`--dpparttree`, scoring options
+(`--bl`, `--jtt`, `--tm`, `--kimura`, `--op`/`--ep`, `--aamatrix`),
+output formats (fasta, `--clustalout`, `--phylipout`, `--reorder`,
+`--treeout`), threads.
+
+Out: RNA structural aligners (`extensions/`, `--mccaskill`, `--contrafold`,
+Q/X-INS-i), `mafft-homologs`, `mafft-sparsecore`, MPI, ASH / dash / BLAST /
+FASTA / LAST based pair modes.
+
+## Verification tools
+
+| tool | what it does |
+|---|---|
+| `tests/run_tests.sh` | runs the 66 cases in `tests/cases.txt`; compares stdout + exit code with `tests/expected/` (made by upstream) and reports timings |
+| `tools/trace_stages.sh` | reruns upstream with logging wrappers in place of its helper programs; stores argv/stdin/stdout/temp files per stage → per-stage oracle |
+| `tools/coverage.sh` | gcov build of upstream run on the corpus → list of functions that are actually executed |
+| `tools/gen_testdata.py` | deterministic simulated protein/DNA corpus |
+
+Upstream was confirmed deterministic on the whole corpus (two runs identical).
+
+## What actually runs (coverage, 2026-11-30)
+
+309 of 786 functions run; ~10.6k executable lines, in ~18k lines of
+executed functions. Upstream has ~94k raw lines. Untouched files: `Lalignmm.c`,
+`MSalign*.c`, `SAalignmm.c`, `nj.c`, `rna.c`, `suboptalign11.c`.
+
+The pipelines used by the corpus (from `trace_stages.sh`):
+
+| pipeline | cases |
+|---|---|
+| `disttbfast → f2cl` | FFT-NS-1/2, NW-NS, scoring/format/edge cases (30) |
+| `disttbfast → dndpre → dvtditr` | FFT-NS-i, NW-NS-i |
+| `tbfast` | L-INS-1, G-INS-1 |
+| `tbfast → dvtditr` | L/G/E-INS-i |
+| `countlen → …` | `--auto` picks one of the above |
+| `countlen → disttbfast` | `--add`, `--add --keeplength` |
+| `countlen → dndpre → pairlocalalign → addsingle` | `--addfragments`, `--addlong`, `--addfull` |
+| `makedirectionlist → setdirection → disttbfast` | `--adjustdirection*` |
+| `splittbfast` | `--parttree`, `--dpparttree` |
+| `replaceu/restoreu` | `--preservecase`, `--anysymbol` |
+
+## Target architecture
+
+```
+src/
+  cli.c          option parsing + strategy selection (replaces mafft.tmpl)
+  seqio.c        FASTA reading, name handling, output formats (replaces f2cl, io.c parts)
+  alphabet.c     residue encoding, U/T + case handling (replaces replaceu/restoreu)
+  scoring.c      matrices (BLOSUM/JTT/TM/DNA/user), gap penalties → aln_params
+  distance.c     k-mer (6mer) distances, pairwise-DP distances
+  tree.c         guide tree (UPGMA variants), sequence weights, tree I/O
+  pairwise.c     global / local / genaf pairwise DP (Galign11, Lalign11, genalign11)
+  profile.c      profile–profile DP (Salignmm, partSalignmm, Dalignmm)
+  fftanchor.c    FFT anchoring (Falign, fft.c, fftFunctions.c)
+  progressive.c  tree-driven merge loop (shared by disttbfast/tbfast)
+  refine.c       iterative refinement (dvtditr, tditeration)
+  add.c          --add family (addsingle, addfunctions)
+  direction.c    --adjustdirection (makedirectionlist, setdirection)
+  parttree.c     --parttree / --dpparttree (splittbfast)
+  cmafft.h       public API
+```
+
+Rules:
+
+1. **No mutable globals.** Settings live in a read-only `aln_params` built once
+   by `cli.c`; data in an `msa` struct; scratch memory in a per-thread
+   `workspace` passed explicitly. This replaces upstream's ~270 globals and
+   ~780 function-local static buffers (and their TLS variants).
+2. **No temp files.** Stages pass data structures in memory.
+3. **The library does no I/O to stdout/stderr** except through a logging
+   callback; `cli.c` owns I/O.
+4. **Byte-identical first, faster second.** A module must match the oracle
+   before it is optimised. Keep float/double choices and loop order where they
+   affect results; record any intentional deviation in this file.
+
+## Milestones
+
+| # | milestone | cases that must pass |
+|---|---|---|
+| M0 | foundation: oracle, corpus, coverage, stage traces | ✅ done |
+| M1 | `seqio` + `alphabet` + `scoring` + `distance` + `tree` + `profile` + `fftanchor` + `progressive` → FFT-NS-1/2, NW-NS | 30 `disttbfast → f2cl` cases |
+| M2 | `refine` → FFT-NS-i, NW-NS-i | +6 |
+| M3 | `pairwise` + `tbfast` path → L/G/E-INS-1/i | +16 |
+| M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | +12 |
+| M5 | `parttree` | +2 |
+| M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | all, faster |
+
+Inside each milestone, modules are checked first against the per-stage traces
+(e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
+`order`) and then end to end.
