@@ -14,8 +14,9 @@
 #include <string.h>
 
 #include "seqio.h"
-
-extern int disttbfast_run( int argc, char **argv, FILE *in, FILE *out, int **order );
+#include "scoring.h"
+#include "progressive.h"
+#include "legacy_bridge.h"
 
 #define CMAFFT_VERSION "v7.526 (cmafft)"
 
@@ -391,17 +392,67 @@ static void check_format( const char *buf, size_t len )
 }
 
 /* ------------------------------------------------------------------------ */
+/* stage arguments -> module options                                         */
+
+/* disttbfast converts penalties with (int)( atof( s ) * 1000 - 0.5 ) */
+static int milli( const char *s )
+{
+	return (int)( atof( s ) * 1000 - 0.5 );
+}
+
+/* Interpret the disttbfast-style argument vector the way disttbfast's
+ * option parser does, filling the module option structs. */
+static void stage_args_to_opts( const argvec *av, scoring_opts *so, progressive_opts *po, char *seqtype )
+{
+	int i;
+	scoring_opts_default( so );
+	progressive_opts_default( po );
+	po->use_fft = 0;
+	po->outgap = 1;
+	for( i=1; i<av->n; i++ )
+	{
+		const char *a = av->v[i], *v = ( i + 1 < av->n ) ? av->v[i+1] : "0";
+		if( a[0] != '-' || !a[1] || a[2] ) continue;
+		switch( a[1] )
+		{
+			case 'b': so->model = SCORING_BLOSUM; so->nblosum = atoi( v ); i++; break;
+			case 'j': so->model = SCORING_JTT; so->pamN = atoi( v ); i++; break;
+			case 'm': so->model = SCORING_TM; so->pamN = atoi( v ); i++; break;
+			case 'k': so->kimuraR = atoi( v ); i++; break;
+			case 'a': so->fmodel = 1; break;
+			case ':': so->nwildcard = 1; break;
+			case 'D': *seqtype = 'd'; break;
+			case 'P': *seqtype = 'p'; break;
+			case 'f': so->ppenalty = milli( v ); i++; break;
+			case 'V': so->ppenalty_dist = milli( v ); i++; break;
+			case 'g': so->ppenalty_ex = milli( v ); i++; break;
+			case 'h': so->poffset = milli( v ); i++; break;
+			case 'Q': so->penalty_shift_factor = atof( v ); i++; break;
+			case 'E': po->nguidetree = atoi( v ); i++; break;
+			case 'F': po->use_fft = 1; break;
+			case 'G': po->force_fft = 1; break;
+			case 'X': po->sueff = atof( v ); i++; break;
+			case 'O': po->outgap = 0; break;
+			case 'u': po->unweighted = 1; break;
+			case 'q': case 's': case 'W': case 'C': case 'x': i++; break;
+			default: break;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------------ */
 /* main                                                                      */
 
 int main( int argc, char **argv )
 {
 	options o;
-	char *input, *pre = NULL, *strategy;
-	size_t inlen, prelen = 0;
+	char *input, *strategy, **alnseq = NULL;
+	size_t inlen;
+	scoring sc;
 	int nseq, cycledisttbfast, rc, *order = NULL;
 	argvec av = { 0, 0, NULL };
 	char buf[512];
-	FILE *in, *out, *outfp;
+	FILE *outfp;
 	seqset aln;
 	out_options oo;
 
@@ -454,22 +505,32 @@ int main( int argc, char **argv )
 	snprintf( buf, sizeof buf, "-x %d", o.terminalmargin );
 	av_words( &av, buf );
 
-	in = fmemopen( input, inlen, "rb" );
-	out = open_memstream( &pre, &prelen );
-	if( !in || !out ) die( "cmafft: cannot create in-memory streams" );
 	{
-		/* the stage's option parser advances the pointers inside argv */
-		char **argcopy = xmalloc( ( av.n + 1 ) * sizeof( char * ) );
-		memcpy( argcopy, av.v, ( av.n + 1 ) * sizeof( char * ) );
-		rc = disttbfast_run( av.n, argcopy, in, out, &order );
-		free( argcopy );
+		scoring_opts so;
+		progressive_opts po;
+		seqset in;
+		char seqtype = 0;
+
+		stage_args_to_opts( &av, &so, &po, &seqtype );
+		if( so.nblosum < 0 ) unsupported( "--aamatrix" );
+		memset( &in, 0, sizeof in );
+		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
+		so.seqtype = seqtype;
+		if( scoring_init( &sc, &so, in.n, in.seq ) ) exit( 1 );
+
+		/* the legacy alignment kernels still read globals */
+		legacy_kernel_globals( av.n, av.v, &sc );
+
+		rc = progressive_align( &po, &sc, in.n, in.seq, &alnseq, &order );
+		if( rc != 0 ) exit( 1 );
+		aln.n = in.n;
+		aln.name = in.name;
+		aln.seq = alnseq;
+		for( int i=0; i<in.n; i++ ) free( in.seq[i] );
+		free( in.seq );
 	}
-	fclose( out );
-	if( rc != 0 ) die( "cmafft: alignment failed" );
 
 	/* output (f2cl) */
-	memset( &aln, 0, sizeof aln );
-	if( seqset_parse_casepreserve( &aln, pre, prelen ) ) exit( 1 );
 	memset( &oo, 0, sizeof oo );
 	oo.format = o.outputformat;
 	oo.linelength = o.linelength;
@@ -485,7 +546,6 @@ int main( int argc, char **argv )
 
 	seqset_free( &aln );
 	av_free( &av );
-	free( pre );
 	free( input );
 	free( order );
 	free( strategy );

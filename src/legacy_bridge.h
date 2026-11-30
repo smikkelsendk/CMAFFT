@@ -14,4 +14,9 @@ void scoring_export_legacy( const scoring *s );
  * exports the result. */
 void legacy_constants( int nseq, char **seq );
 
+/* Set the globals the legacy alignment kernels read: run disttbfast's option
+ * parser on the stage arguments (argv[0] is the program name), then export
+ * the scoring setup. */
+void legacy_kernel_globals( int argc, char **argv, const scoring *s );
+
 #endif

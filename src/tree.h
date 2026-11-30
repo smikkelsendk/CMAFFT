@@ -1,0 +1,34 @@
+/* tree: guide trees and sequence weights. */
+#ifndef CMAFFT_TREE_H
+#define CMAFFT_TREE_H
+
+/* One merge step of a guide tree with n leaves (n-1 steps, the last is the
+ * root).  Side k (0 or 1) is either a leaf (child[k] == -1) or the result of
+ * an earlier step child[k]; member[k] is the smallest sequence index in it. */
+typedef struct {
+	int member[2];
+	int child[2];
+	double len[2];          /* branch lengths */
+	double distfromtip;
+} guide_step;
+
+/* Cluster the upper-triangular distance matrix dist (modified in place)
+ * with MAFFT's mixed linkage:
+ *   d(new, x) = min(d0, d1) * (1 - sueff) + (d0 + d1) * sueff / 2
+ * (sueff 0 = single linkage, 1 = average of the two).  steps has n-1 entries. */
+void guide_tree_cluster( int n, double **dist, double sueff, guide_step *steps );
+
+/* Leaves in tree order (left subtree first), as written to MAFFT's 'order'. */
+void guide_tree_leaf_order( int n, const guide_step *steps, int *order );
+
+/* Sequence weights from branch lengths (counteff_simple in MAFFT): each leaf
+ * collects the length of every branch above it, halved per level, plus
+ * 0.001; normalised to sum 1.  Negative branch lengths are set to 0. */
+void guide_tree_weights( int n, guide_step *steps, double *weight );
+
+/* Members of every step: members[k] is a -1 terminated list (side 0 first,
+ * then side 1).  Free with guide_tree_members_free(). */
+int **guide_tree_members( int n, const guide_step *steps );
+void guide_tree_members_free( int n, int **members );
+
+#endif

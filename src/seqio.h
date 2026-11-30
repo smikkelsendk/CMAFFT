@@ -31,6 +31,12 @@ typedef struct {
 int seqset_parse_casepreserve( seqset *s, const char *text, size_t len );
 void seqset_free( seqset *s );
 
+/* Parse aligner input the way the upstream stages do (readData_pointer):
+ * keep letters, '-', '*' and '.', map '*' to '-', and upper-case protein /
+ * lower-case nucleotide sequences.  *seqtype is 'd', 'p', or 0 to detect it
+ * (more than 75% ACGTUN among letters => nucleotide). */
+int seqset_parse_input( seqset *s, const char *text, size_t len, char *seqtype );
+
 /* Write an alignment in one of MAFFT's output formats. */
 void write_alignment( FILE *fp, const seqset *s, const out_options *o );
 

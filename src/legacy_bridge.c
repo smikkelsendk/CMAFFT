@@ -86,3 +86,16 @@ void legacy_constants( int nseq, char **seq )
 	if( scoring_init( &s, &o, nseq, seq ) ) exit( 1 );
 	scoring_export_legacy( &s );
 }
+
+extern void arguments( int argc, char *argv[] );  /* disttbfast.c */
+
+void legacy_kernel_globals( int argc, char **argv, const scoring *s )
+{
+	/* arguments() advances the pointers inside argv; give it a copy */
+	char **copy = calloc( argc + 1, sizeof( char * ) );
+	memcpy( copy, argv, argc * sizeof( char * ) );
+	arguments( argc, copy );
+	free( copy );
+	nthreadpair = nthread = 0;  /* single threaded (no enablemultithread) */
+	scoring_export_legacy( s );
+}

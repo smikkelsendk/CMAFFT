@@ -19,7 +19,8 @@ static void *xmalloc( size_t n )
 	return p;
 }
 
-int seqset_parse_casepreserve( seqset *s, const char *text, size_t len )
+/* Split FASTA text into records; sequences keep every byte except LF. */
+static int seqset_parse_raw( seqset *s, const char *text, size_t len )
 {
 	size_t i, cap = 16;
 	int prev = '\n';
@@ -67,17 +68,70 @@ int seqset_parse_casepreserve( seqset *s, const char *text, size_t len )
 			for( ; start < i; start++ )
 			{
 				unsigned char c = (unsigned char)text[start];
-				if( c == '=' || c == '<' || c == '>' )
-				{
-					fprintf( stderr, "\nCharacters '= < >' can be used only in the title lines in the --anysymbol or --text mode.\n\n" );
-					return -1;
-				}
-				if( c != 0x0a && c != 0x20 && c != 0x0d ) q[n++] = (char)c;
+				if( c != 0x0a ) q[n++] = (char)c;
 			}
 			q[n] = 0;
 		}
 		s->n++;
 		prev = '\n';
+	}
+	return 0;
+}
+
+static void count_atgc( const char *s, int *natgc, int *nchar )
+{
+	*natgc = *nchar = 0;
+	for( ; *s; s++ )
+	{
+		int c = tolower( (unsigned char)*s );
+		if( isalpha( c ) )
+		{
+			(*nchar)++;
+			if( c == 'a' || c == 't' || c == 'g' || c == 'c' || c == 'u' || c == 'n' ) (*natgc)++;
+		}
+	}
+}
+
+int seqset_parse_input( seqset *s, const char *text, size_t len, char *seqtype )
+{
+	int i;
+	size_t k, n;
+
+	if( seqset_parse_raw( s, text, len ) ) return -1;
+
+	/* alphabet filter (onlyAlpha_upper/lower), before case conversion */
+	for( i=0; i<s->n; i++ )
+	{
+		char *q = s->seq[i];
+		for( k=n=0; q[k]; k++ )
+		{
+			unsigned char c = (unsigned char)q[k];
+			if( isalpha( c ) || c == '-' || c == '*' || c == '.' ) q[n++] = (char)c;
+		}
+		q[n] = 0;
+	}
+
+	if( *seqtype == 0 )
+	{
+		int atgc = 0, total = 0, a, t;
+		for( i=0; i<s->n; i++ )
+		{
+			if( total >= 1000000 ) continue;
+			count_atgc( s->seq[i], &a, &t );
+			atgc += a;
+			total += t;
+		}
+		*seqtype = ( (double)atgc / total > 0.75 ) ? 'd' : 'p';
+	}
+
+	for( i=0; i<s->n; i++ )
+	{
+		char *q;
+		for( q=s->seq[i]; *q; q++ )
+		{
+			*q = (char)( *seqtype == 'd' ? tolower( (unsigned char)*q ) : toupper( (unsigned char)*q ) );
+			if( *q == '*' ) *q = '-';
+		}
 	}
 	return 0;
 }
@@ -94,6 +148,29 @@ void seqset_free( seqset *s )
 	free( s->seq );
 	s->n = 0;
 	s->name = s->seq = NULL;
+}
+
+int seqset_parse_casepreserve( seqset *s, const char *text, size_t len )
+{
+	int i;
+	if( seqset_parse_raw( s, text, len ) ) return -1;
+	for( i=0; i<s->n; i++ )
+	{
+		char *q = s->seq[i];
+		size_t k, n;
+		for( k=n=0; q[k]; k++ )
+		{
+			unsigned char c = (unsigned char)q[k];
+			if( c == '=' || c == '<' || c == '>' )
+			{
+				fprintf( stderr, "\nCharacters '= < >' can be used only in the title lines in the --anysymbol or --text mode.\n\n" );
+				return -1;
+			}
+			if( c != 0x0a && c != 0x20 && c != 0x0d ) q[n++] = (char)c;
+		}
+		q[n] = 0;
+	}
+	return 0;
 }
 
 /* f2cl decides nucleotide vs. protein from the aligned output itself. */
