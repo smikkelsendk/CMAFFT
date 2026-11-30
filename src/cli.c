@@ -16,6 +16,7 @@
 #include "seqio.h"
 #include "scoring.h"
 #include "progressive.h"
+#include "refine.h"
 
 #define CMAFFT_VERSION "v7.526 (cmafft)"
 
@@ -440,6 +441,148 @@ static void stage_args_to_opts( const argvec *av, scoring_opts *so, progressive_
 	}
 }
 
+/* Substitution model and gap penalty options shared by the stages. */
+static int model_arg( char c, const char *v, scoring_opts *so, char *seqtype )
+{
+	switch( c )
+	{
+		case 'b': so->model = SCORING_BLOSUM; so->nblosum = atoi( v ); return 1;
+		case 'j': so->model = SCORING_JTT; so->pamN = atoi( v ); return 1;
+		case 'm': so->model = SCORING_TM; so->pamN = atoi( v ); return 1;
+		case 'k': so->kimuraR = atoi( v ); return 1;
+		case 'f': so->ppenalty = milli( v ); return 1;
+		case 'g': so->ppenalty_ex = milli( v ); return 1;
+		case 'h': so->poffset = milli( v ); return 1;
+		case 'a': so->fmodel = 1; return 0;
+		case ':': so->nwildcard = 1; return 0;
+		case 'D': *seqtype = 'd'; return 0;
+		case 'P': *seqtype = 'p'; return 0;
+		default: return -1;
+	}
+}
+
+/* dndpre's option parser (only what affects the distances) */
+static void dndpre_args_to_opts( const argvec *av, scoring_opts *so, int *maxdist, char *seqtype )
+{
+	int i;
+	scoring_opts_default( so );
+	so->ppenalty = so->ppenalty_ex = so->poffset = SCORING_NOTSPECIFIED;
+	*maxdist = 1;
+	for( i=1; i<av->n; i++ )
+	{
+		const char *a = av->v[i], *v = ( i + 1 < av->n ) ? av->v[i+1] : "0";
+		int r;
+		if( a[0] != '-' || !a[1] || a[2] ) continue;
+		if( ( r = model_arg( a[1], v, so, seqtype ) ) >= 0 ) { i += r; continue; }
+		switch( a[1] )
+		{
+			case 'M': *maxdist = atoi( v ); i++; break;
+			case 'y': case 'K': case 'I': case 'i': case 'C': i++; break;
+			default: break;
+		}
+	}
+}
+
+/* dvtditr's option parser */
+static void dvtditr_args_to_opts( const argvec *av, scoring_opts *so, refine_opts *ro, char *seqtype )
+{
+	int i;
+	scoring_opts_default( so );
+	so->ppenalty = so->ppenalty_ex = so->poffset = SCORING_NOTSPECIFIED;
+	so->RNAppenalty = so->RNAppenalty_ex = so->RNApthr = SCORING_NOTSPECIFIED;
+	refine_opts_default( ro );
+	for( i=1; i<av->n; i++ )
+	{
+		const char *a = av->v[i], *v = ( i + 1 < av->n ) ? av->v[i+1] : "0";
+		int r;
+		if( a[0] != '-' || !a[1] || a[2] ) continue;
+		if( ( r = model_arg( a[1], v, so, seqtype ) ) >= 0 ) { i += r; continue; }
+		switch( a[1] )
+		{
+			case 'Q':
+				so->penalty_shift_factor = atof( v );
+				if( so->penalty_shift_factor < 100.0 && so->penalty_shift_factor != 2.0 )
+					so->penalty_shift_factor = 2.0;
+				i++; break;
+			case 'c': so->consweight_multi = atof( v ); i++; break;
+			case 'z': so->fftThreshold = atoi( v ); i++; break;
+			case 'w': so->fftWinSize = atoi( v ); i++; break;
+			case 'I': ro->niter = atoi( v ); i++; break;
+			case 'X': ro->sueff = atof( v ); i++; break;
+			case 'W': ro->minimumweight = atof( v ); i++; break;
+			case 'u': ro->unweighted = 1; break;
+			case 't': i++; break;   /* random seed (0) */
+			case 'L': ro->legacygapcost = 1; break;
+			case 'N': ro->nevermemsave = 1; break;
+			case 'E': case 's': case 'C': case 'p': case 'K': i++; break;
+			default: break;
+		}
+	}
+}
+
+/* dndpre -y $distformat $seqtype $model -M 2 -C $numthreads
+ * dvtditr -W $minimumweight $bunkatsuopt -E $fixthreshold -s $unalignlevel
+ *   $legacygapopt $mergearg $outnum -C $numthreadsit -t $randomseed $rnaoptit
+ *   $memopt $scorecalcopt $localparam -z 50 $seqtype $model -f "-"$gop
+ *   -Q $spfactor -h $aof -I $iterate $weightopt $treeinopt $algoptit $treealg
+ *   -p $parallelizationstrategy $scoreoutarg -K $nadd
+ * Replaces *aln (and *order) with the refined alignment. */
+static void iterative_refinement( const options *o, char seqtype, int nseq, char ***aln, int **order )
+{
+	argvec av = { 0, 0, NULL };
+	scoring_opts so;
+	refine_opts ro;
+	scoring sc;
+	char buf[512], **refined;
+	double **dist;
+	int maxdist, i, numthreadsit = o->numthreads < 8 ? o->numthreads : 8;
+
+	if( nseq < 2 )
+		die( "At least 2 sequences should be input!\nOnly %d sequence found.", nseq );
+
+	av_push( &av, "dndpre" );
+	av_words( &av, "-y hat2" );
+	av_words( &av, o->seqtype );
+	av_words( &av, o->sbstmodel );
+	av_words( &av, o->kappa );
+	av_words( &av, o->fmodel );
+	av_words( &av, o->nmodel );
+	snprintf( buf, sizeof buf, "-M 2 -C %d", o->numthreads );
+	av_words( &av, buf );
+	dndpre_args_to_opts( &av, &so, &maxdist, &seqtype );
+	so.seqtype = seqtype;
+	if( scoring_init( &sc, &so, nseq, *aln ) ) exit( 1 );
+	dist = refine_distance_matrix( &sc, nseq, *aln, maxdist );
+	av_free( &av );
+
+	av_push( &av, "dvtditr" );
+	snprintf( buf, sizeof buf, "-W 0.00001 -E 0.0 -s %s", o->unalignlevel );
+	av_words( &av, buf );
+	av_words( &av, o->legacygapopt );
+	snprintf( buf, sizeof buf, "-C %d -t 0 -F -z 50", numthreadsit );
+	av_words( &av, buf );
+	av_words( &av, o->seqtype );
+	av_words( &av, o->sbstmodel );
+	av_words( &av, o->kappa );
+	av_words( &av, o->fmodel );
+	av_words( &av, o->nmodel );
+	snprintf( buf, sizeof buf, "-f -%s -Q %s -h %s -I %d", o->gop, o->spfactor, o->aof, o->iterate );
+	av_words( &av, buf );
+	av_words( &av, o->weightopt );
+	av_words( &av, o->treealg );
+	av_words( &av, "-p BAATARI2 -K 0" );
+	dvtditr_args_to_opts( &av, &so, &ro, &seqtype );
+	so.seqtype = seqtype;
+	if( scoring_init( &sc, &so, nseq, *aln ) ) exit( 1 );
+	free( *order );
+	refine_alignment( &ro, &sc, nseq, *aln, dist, &refined, order );
+	av_free( &av );
+
+	for( i=0; i<nseq; i++ ) free( (*aln)[i] );
+	free( *aln );
+	*aln = refined;
+}
+
 /* ------------------------------------------------------------------------ */
 /* main                                                                      */
 
@@ -458,7 +601,6 @@ int main( int argc, char **argv )
 
 	parse_options( &o, argc, argv );
 
-	if( o.iterate > 0 ) unsupported( "--maxiterate > 0" );
 	if( strcmp( o.distance, "ktuples" ) ) unsupported( o.distance );
 	if( o.quiet && !freopen( "/dev/null", "w", stderr ) ) die( "cmafft: cannot silence stderr" );
 
@@ -468,12 +610,17 @@ int main( int argc, char **argv )
 
 	if( nseq == 2 ) o.cycle = 1;
 	if( o.cycle > 3 ) o.cycle = 3;
-	if( o.iterate > 16 ) o.iterate = 16;
+	if( o.iterate > 16 ) o.iterate = 16;   /* iteratelimit for BAATARI2 */
+	if( nseq > 60000 && o.iterate > 1 )
+		die( "Too many sequences to perform iterative refinement!\nPlease use a progressive method." );
 
 	cycledisttbfast = o.cycle == 0 ? 1 : o.cycle;
 
 	/* strategy name, as printed in the clustal header */
-	snprintf( buf, sizeof buf, "%sNS-%d", o.fft ? "FFT-" : "NW-", o.cycle );
+	if( o.iterate > 0 )
+		snprintf( buf, sizeof buf, "%sNS-i", o.fft ? "FFT-" : "NW-" );
+	else
+		snprintf( buf, sizeof buf, "%sNS-%d", o.fft ? "FFT-" : "NW-", o.cycle );
 	strategy = xstrdup( buf );
 
 	/* disttbfast -q $npickup -E $cycledisttbfast -V "-"$gopdist -s $unalignlevel
@@ -520,6 +667,9 @@ int main( int argc, char **argv )
 
 		rc = progressive_align( &po, &sc, in.n, in.seq, &alnseq, &order );
 		if( rc != 0 ) exit( 1 );
+
+		if( o.iterate > 0 )
+			iterative_refinement( &o, seqtype, in.n, &alnseq, &order );
 		aln.n = in.n;
 		aln.name = in.name;
 		aln.seq = alnseq;

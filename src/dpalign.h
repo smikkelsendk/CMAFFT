@@ -61,6 +61,7 @@ typedef struct {
 	int legacygapcost;
 	int kobetsubunkatsu;    /* no FFT: cut at the given segment centres (dvtditr) */
 	int fftkeika;
+	int memsave;            /* segments with the linear-memory aligner (alg 'M') */
 } dp_fft_args;
 
 /* FFT-anchored group alignment (MAFFT's Falign, algorithm 'A').  *fftlog

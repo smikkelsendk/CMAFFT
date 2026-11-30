@@ -6,7 +6,7 @@ SHELL   = /bin/bash
 
 CC      ?= gcc
 CFLAGS  ?= -O3
-MODULES = cli seqio scoring matrices kmer tree halfmtx progressive dpalign fftalign msalign
+MODULES = cli seqio scoring matrices kmer tree halfmtx spscore progressive dpalign fftalign msalign refine
 MYCFLAGS = -std=gnu99 -ffp-contract=off -Wall -Wextra $(CFLAGS)
 LDLIBS  = -lm -lpthread
 
@@ -24,7 +24,7 @@ $(BUILD)/obj/%.o: src/%.c src/*.h
 	$(CC) $(MYCFLAGS) -c -o $@ $<
 
 test: $(BUILD)/cmafft
-	tests/run_tests.sh -k "$$(cat tests/m1_cases)" $(BUILD)/cmafft
+	tests/run_tests.sh -k "$$(cat tests/supported_cases)" $(BUILD)/cmafft
 
 test-all: $(BUILD)/cmafft
 	tests/run_tests.sh $(BUILD)/cmafft
@@ -63,7 +63,7 @@ unit: $(UNIT)
 check: $(BUILD)/cmafft
 	$(MAKE) --no-print-directory test
 	$(MAKE) --no-print-directory unit
-	python3 -I tools/fuzz_compare.py -n 200 -s $$RANDOM
+	python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM && python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM --options m2
 
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/cmafft

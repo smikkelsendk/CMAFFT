@@ -1,0 +1,712 @@
+/* refine: iterative refinement (FFT-NS-i, NW-NS-i).
+ *
+ * Ports of
+ *   - dndpre.c main(): distances from the alignment, through the 3-decimal
+ *     text format of the hat2 file;
+ *   - dvtditr.c main(): guide tree, conserved-block anchors, segments;
+ *   - tditeration.c TreeDependentIteration(): every branch of the guide tree
+ *     in turn splits the alignment in two groups, which are realigned with
+ *     the FFT aligner; the result is kept if the weighted sum-of-pairs score
+ *     improves;
+ *   - treeOperation.c: branch weights of the unrooted tree (weight 4) and
+ *     sequence weights for a branch.
+ * Only the paths cmafft uses are ported (no constraints / localhom, no
+ * subalignments, single thread, utree, score_check 1).  Floating point
+ * order and traversal orders follow upstream.
+ *
+ * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "refine.h"
+#include "dpalign.h"
+#include "halfmtx.h"
+#include "spscore.h"
+#include "tree.h"
+
+#define MINLEN 0.001        /* treeOperation.c */
+#define MAXBW 1.0
+#define MINBW 0.01
+#define EF_THREEWAY 1.0
+#define DIVWINSIZE 20       /* dvtditr defaults (divWinSize, divThreshold) */
+#define DIVTHRESHOLD 65
+#define SEGMENTSIZE 150     /* mltaln9.c */
+#define MAXSEG 100000
+
+static void *xcalloc( size_t n, size_t sz )
+{
+	void *p = calloc( n ? n : 1, sz ? sz : 1 );
+	if( !p ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
+	return p;
+}
+
+static void fatal( const char *msg )
+{
+	fprintf( stderr, "%s\n", msg );
+	exit( 1 );
+}
+
+void refine_opts_default( refine_opts *o )
+{
+	o->niter = 100;
+	o->sueff = 0.1;
+	o->minimumweight = 0.00001;
+	o->unweighted = 0;
+	o->legacygapcost = 0;
+	o->nevermemsave = 0;
+}
+
+/* ---- dndpre ------------------------------------------------------------ */
+
+/* value as written with "%#6.3f" and read back by input_new() */
+static double hat2_round( double v )
+{
+	char buf[64];
+	snprintf( buf, sizeof buf, "%#6.3f", v );
+	buf[6] = 0;   /* input_new reads six characters */
+	return atof( buf );
+}
+
+double **refine_distance_matrix( const scoring *sc, int nseq, char **aln, int maxdist )
+{
+	double **mtx = halfmtx_alloc( nseq ), *selfscore = xcalloc( nseq, sizeof( double ) );
+	int i, j;
+
+	for( i=0; i<nseq; i++ )
+		selfscore[i] = sp_pairscore( sc, aln[i], aln[i], sc->penalty );
+
+	for( i=0; i<nseq-1; i++ )
+	{
+		double ssi = selfscore[i];
+		fprintf( stderr, "%4d/%4d\r", i+1, nseq );
+		for( j=i+1; j<nseq; j++ )
+		{
+			double ssj = selfscore[j], bunbo = ssi < ssj ? ssi : ssj, mtxv;
+			if( bunbo == 0.0 )
+				mtxv = maxdist;
+			else
+				mtxv = maxdist * ( 1.0 - sp_pairscore( sc, aln[i], aln[j], sc->penalty ) / bunbo );
+			if( mtxv < 0.0 )
+			{
+				fprintf( stderr, "WARNING: negative distance, mtxv = %f\n", mtxv );
+				mtxv = 0.0;
+			}
+			if( mtxv > 9.0 )
+			{
+				fprintf( stderr, "WARNING: Distance %d-%d is strange, %f.\n", i, j, mtxv );
+				mtxv = 9.9;
+			}
+			mtx[i][j-i] = hat2_round( mtxv );
+		}
+	}
+	free( selfscore );
+	return mtx;
+}
+
+/* ---- guide tree in upstream's topol/len form --------------------------- */
+
+typedef struct {
+	int n;
+	int ***topol;          /* topol[k][s]: members of side s of step k, -1 terminated */
+	double **len;          /* len[k][s] */
+	int (*leafparent)[2];  /* step/side where leaf i joins */
+	int (*stepparent)[2];  /* step/side where step k is merged (k < n-2) */
+} rtree;
+
+static void rtree_build( rtree *t, int n, const guide_step *steps )
+{
+	int k, s;
+	t->n = n;
+	t->topol = xcalloc( n, sizeof( int ** ) );
+	t->len = xcalloc( n, sizeof( double * ) );
+	t->leafparent = xcalloc( n, sizeof *t->leafparent );
+	t->stepparent = xcalloc( n, sizeof *t->stepparent );
+	for( k=0; k<n-1; k++ )
+	{
+		t->topol[k] = xcalloc( 2, sizeof( int * ) );
+		t->len[k] = xcalloc( 2, sizeof( double ) );
+		for( s=0; s<2; s++ )
+		{
+			int *p = t->topol[k][s] = xcalloc( n+1, sizeof( int ) ), prev = steps[k].child[s];
+			t->len[k][s] = steps[k].len[s];
+			if( prev == -1 )
+			{
+				*p++ = steps[k].member[s];
+				t->leafparent[steps[k].member[s]][0] = k;
+				t->leafparent[steps[k].member[s]][1] = s;
+			}
+			else
+			{
+				/* fixed_musclesupg_double_treeout: smaller first member first */
+				int *pt1 = t->topol[prev][0], *pt2 = t->topol[prev][1], *q;
+				if( *pt1 > *pt2 ) { q = pt1; pt1 = pt2; pt2 = q; }
+				for( q=pt1; *q!=-1; ) *p++ = *q++;
+				for( q=pt2; *q!=-1; ) *p++ = *q++;
+				t->stepparent[prev][0] = k;
+				t->stepparent[prev][1] = s;
+			}
+			*p = -1;
+		}
+	}
+}
+
+static void rtree_free( rtree *t )
+{
+	int k;
+	for( k=0; k<t->n-1; k++ )
+	{
+		free( t->topol[k][0] );
+		free( t->topol[k][1] );
+		free( t->topol[k] );
+		free( t->len[k] );
+	}
+	free( t->topol );
+	free( t->len );
+	free( t->leafparent );
+	free( t->stepparent );
+}
+
+/* ---- unrooted tree and branch weights (treeOperation.c) ---------------- */
+
+typedef struct tnode {
+	struct tnode *children[3];
+	double length[3];
+	double *weightptr[3];
+	int *members[3];
+} tnode;
+
+typedef struct {
+	tnode *node;           /* 2n: steps 0..n-2, then leaves n..2n-1 */
+	double **bw;           /* branch weights, bw[k][s] */
+	int **complement;      /* member lists made for internal nodes */
+	int ncomplement;
+} wtree;
+
+static int is_leaf( const tnode *nd ) { return nd->children[1] == NULL; }
+
+static void link_nodes( tnode *a, int *count, int ia, tnode *b, double length, double *wp, int *members )
+{
+	int c = count[ia]++;
+	a->length[c] = length;
+	a->weightptr[c] = wp;
+	a->children[c] = b;
+	a->members[c] = members;
+}
+
+/* treeCnv: rooted topol -> unrooted node graph (the root step is dissolved) */
+static void wtree_build( wtree *w, const rtree *t )
+{
+	int n = t->n, i, ps, pl, j;
+	tnode *st;
+	int *count = xcalloc( 2 * n, sizeof( int ) );
+
+	w->node = st = xcalloc( 2 * n, sizeof( tnode ) );
+	w->bw = xcalloc( n, sizeof( double * ) );
+	for( i=0; i<n; i++ ) w->bw[i] = xcalloc( 2, sizeof( double ) );
+	w->complement = xcalloc( n, sizeof( int * ) );
+	w->ncomplement = 0;
+
+	for( i=0; i<n-1; i++ ) for( j=0; j<2; j++ )
+		if( t->len[i][j] < MINLEN ) t->len[i][j] = MINLEN;   /* checkMinusLength, in place */
+
+	for( i=n; i<n*2; i++ )
+	{
+		ps = t->leafparent[i-n][0]; pl = t->leafparent[i-n][1];
+		link_nodes( st+ps, count, ps, st+i, t->len[ps][pl], &w->bw[ps][pl], t->topol[ps][pl] );
+		link_nodes( st+i, count, i, st+ps, t->len[ps][pl], &w->bw[ps][pl], t->topol[ps][pl] );
+	}
+	for( i=0; i<n-2; i++ )
+	{
+		int *neg = w->complement[w->ncomplement++] = xcalloc( n+1, sizeof( int ) ), *q = neg, m;
+		char *in = xcalloc( n, 1 );
+		ps = t->stepparent[i][0]; pl = t->stepparent[i][1];
+		link_nodes( st+ps, count, ps, st+i, t->len[ps][pl], &w->bw[ps][pl], t->topol[ps][pl] );
+		/* negativeMember2 */
+		for( q=t->topol[ps][pl]; *q!=-1; q++ ) in[*q] = 1;
+		for( m=0, q=neg; m<n; m++ ) if( !in[m] ) *q++ = m;
+		*q = -1;
+		free( in );
+		link_nodes( st+i, count, i, st+ps, t->len[ps][pl], &w->bw[ps][pl], neg );
+	}
+
+	/* unrooted: connect step n-3 with the other child of the root */
+	if( st[n-2].children[0] == &st[n-3] ) i = 1;
+	else if( st[n-2].children[1] == &st[n-3] ) i = 0;
+	else fatal( "Error in treeCnv" );
+	st[n-3].length[2] = t->len[n-2][0] + t->len[n-2][1];
+	st[n-3].weightptr[2] = &w->bw[n-2][0];
+	st[n-3].children[2] = st[n-2].children[i];
+	{
+		tnode *other = st[n-2].children[i];
+		other->children[2] = &st[n-3];
+		other->length[2] = t->len[n-2][0] + t->len[n-2][1];
+		other->weightptr[2] = &w->bw[n-2][0];
+	}
+	free( count );
+}
+
+static void wtree_free( wtree *w, int n )
+{
+	int i;
+	for( i=0; i<w->ncomplement; i++ ) free( w->complement[i] );
+	free( w->complement );
+	for( i=0; i<n; i++ ) free( w->bw[i] );
+	free( w->bw );
+	free( w->node );
+}
+
+/* the two neighbours of ob other than op, and the slot of op */
+static void other_two( const tnode *ob, const tnode *op, int dir_ch[2], int *dir_pa )
+{
+	int i, count = 0;
+	*dir_pa = -10;
+	for( i=0; i<3; i++ )
+	{
+		if( ob->children[i] != op )
+		{
+			if( count == 2 ) fatal( "Invalid call" );
+			dir_ch[count++] = i;
+		}
+		else *dir_pa = i;
+	}
+	if( count != 2 ) fatal( "Invalid call" );
+}
+
+static double synthetic_length( const tnode *ob, const tnode *op )
+{
+	int dir_ch[2], dir_pa, nanflag = 0;
+	double value, t0, t1;
+
+	if( is_leaf( ob ) ) return ob->length[0];
+	other_two( ob, op, dir_ch, &dir_pa );
+	t0 = synthetic_length( ob->children[dir_ch[0]], ob );
+	t1 = synthetic_length( ob->children[dir_ch[1]], ob );
+	if( t0 ) t0 = 1.0 / t0; else nanflag = 1;
+	if( t1 ) t1 = 1.0 / t1; else nanflag = 1;
+	if( nanflag ) value = 0.0;
+	else
+	{
+		value = t0 + t1;
+		value = 1.0 / value;
+	}
+	value += ob->length[dir_pa];
+	return value;
+}
+
+static double calc_w( const tnode *ob, const tnode *op )
+{
+	int dir_ch[2], dir_pa;
+	double a, b, c, f, s, value;
+
+	if( is_leaf( ob ) ) return 1.0;
+	other_two( ob, op, dir_ch, &dir_pa );
+	a = synthetic_length( ob->children[dir_ch[0]], ob );
+	b = synthetic_length( ob->children[dir_ch[1]], ob );
+	c = synthetic_length( ob->children[dir_pa], ob );
+	if( !c ) return MAXBW;
+	if( !a || !b ) return MINBW;
+	f = EF_THREEWAY;
+	s = ( b*c + c*a + a*b );
+	value = a*b*(c+a)*(c+b) / ( c*(a+b) * f * s );
+	return sqrt( value );
+}
+
+/* calcBranchWeight */
+static void wtree_branch_weights( wtree *w, const rtree *t )
+{
+	int n = t->n, i, ps, pl;
+	tnode *st = w->node, *top, *btm;
+
+	for( i=n; i<n*2; i++ )
+	{
+		ps = t->leafparent[i-n][0]; pl = t->leafparent[i-n][1];
+		if( ps == n-2 ) continue;
+		top = st + ps; btm = st + i;
+		w->bw[ps][pl] = calc_w( top, btm ) * calc_w( btm, top );
+	}
+	for( i=0; i<n-3; i++ )
+	{
+		ps = t->stepparent[i][0]; pl = t->stepparent[i][1];
+		if( ps == n-2 ) continue;
+		top = st + ps; btm = st + i;
+		w->bw[ps][pl] = calc_w( top, btm ) * calc_w( btm, top );
+	}
+	top = st[n-3].children[2];
+	btm = st + i;
+	w->bw[n-2][0] = calc_w( top, btm ) * calc_w( btm, top );
+	w->bw[n-2][1] = 1.0;
+}
+
+static void weight_rec( double *result, const tnode *ob, const tnode *op )
+{
+	int dir_ch[2], dir_pa, i, m;
+	if( is_leaf( ob ) ) return;
+	other_two( ob, op, dir_ch, &dir_pa );
+	for( i=0; ( m = ob->members[dir_ch[0]][i] ) != -1; i++ ) result[m] *= *ob->weightptr[dir_ch[0]];
+	weight_rec( result, ob->children[dir_ch[0]], ob );
+	for( i=0; ( m = ob->members[dir_ch[1]][i] ) != -1; i++ ) result[m] *= *ob->weightptr[dir_ch[1]];
+	weight_rec( result, ob->children[dir_ch[1]], ob );
+}
+
+/* weightFromABranch: sequence weights seen from branch (step, side) */
+static void weight_from_branch( const wtree *w, const rtree *t, double *result, int step, int lorr )
+{
+	int n = t->n, i;
+	const tnode *st = w->node, *top, *btm;
+
+	if( step == n-2 )
+	{
+		top = st[n-2].children[0];
+		btm = st + n-3;
+	}
+	else
+	{
+		for( i=0; i<3; i++ )
+			if( st[step].members[i][0] == t->topol[step][lorr][0] ) break;
+		if( i == 3 ) fatal( "Incorrect call of weightFromABranch." );
+		btm = st[step].children[i];
+		top = st + step;
+	}
+	for( i=0; i<n; i++ ) result[i] = 1.0;
+	weight_rec( result, btm, top );
+	weight_rec( result, top, btm );
+}
+
+/* ---- conserved blocks (searchAnchors) ---------------------------------- */
+
+static int search_anchors( const scoring *sc, int nseq, char **seq, int *centers )
+{
+	int i, j, k, status = 0, value = 0, length = 0, start = 0;
+	int len = (int)strlen( seq[0] );
+	double score = 0.0, threshold;
+	double *stra = xcalloc( len + DIVWINSIZE, sizeof( double ) );   /* sic: upstream reads past len */
+
+	threshold = (int)DIVTHRESHOLD / 100.0 * 600.0 * DIVWINSIZE;
+	for( i=0; i<len; i++ )
+	{
+		stra[i] = 0.0;
+		for( k=0; k<nseq-1; k++ ) for( j=k+1; j<nseq; j++ )
+			stra[i] += sc->n_dis[sc->amino_n[(unsigned char)seq[k][i]]][sc->amino_n[(unsigned char)seq[j][i]]];
+		stra[i] /= (double)nseq * ( nseq-1 ) / 2;
+	}
+
+	for( j=0; j<DIVWINSIZE; j++ ) score += stra[j];
+	for( i=1; i<len-DIVWINSIZE; i++ )
+	{
+		score = score - stra[i-1] + stra[i+DIVWINSIZE-1];
+		if( score > threshold )
+		{
+			if( !status )
+			{
+				status = 1;
+				start = i;
+				length = 0;
+			}
+			length++;
+		}
+		if( score <= threshold || length > SEGMENTSIZE )
+		{
+			if( status )
+			{
+				centers[value] = ( start + i + DIVWINSIZE ) / 2;
+				length = 0;
+				status = 0;
+				value++;
+				if( value > MAXSEG - 3 ) fatal( "TOO MANY SEGMENTS!" );
+			}
+		}
+	}
+	if( status )
+		centers[value++] = ( start + i + DIVWINSIZE ) / 2;
+	free( stra );
+	return value;
+}
+
+/* ---- TreeDependentIteration -------------------------------------------- */
+
+typedef struct {
+	const refine_opts *o;
+	const scoring *sc;
+	const rtree *t;
+	const wtree *w;        /* NULL without branch weights */
+	int weight;            /* 4: branch weights, 0: unweighted */
+	int niter;
+	int alloclen;
+	dp_workspace *ws;
+	dp_fft_args fa;
+} refine_ctx;
+
+/* fastconjuction_noname */
+static int gather( const int *memlist, char **seq, char **aseq, double *peff, const double *eff, double mineff )
+{
+	int k, m;
+	double total = 0.0;
+	for( k=0; *memlist!=-1; memlist++, k++ )
+	{
+		m = *memlist;
+		aseq[k] = seq[m];
+		peff[k] = eff[m] < mineff ? mineff : eff[m];
+		total += peff[k];
+	}
+	for( m=0; m<k; m++ ) peff[m] /= total;
+	return k;
+}
+
+/* Refine one segment: aseq (input, used as scratch) -> bseq. */
+static void tree_dependent_iteration( refine_ctx *c, int locnjob, char **aseq, char **bseq )
+{
+	const rtree *t = c->t;
+	int i, l, k, iterate, ii, lin, ldf, length, clus1, clus2, s1, s2, identity, converged, oscillating;
+	double tscore = 0.0, mscore, cut = 0.0;
+	double *effarr = xcalloc( locnjob, sizeof( double ) );
+	double *effarr1 = xcalloc( locnjob, sizeof( double ) );
+	double *effarr2 = xcalloc( locnjob, sizeof( double ) );
+	char **mseq1 = xcalloc( locnjob, sizeof( char * ) );
+	char **mseq2 = xcalloc( locnjob, sizeof( char * ) );
+	int *memlist1 = xcalloc( locnjob + 1, sizeof( int ) );
+	int *memlist2 = xcalloc( locnjob + 1, sizeof( int ) );
+	char *pair = xcalloc( locnjob, 1 );
+	double *history = xcalloc( (size_t)c->niter * locnjob * 2, sizeof( double ) );
+	const int cooling = 1;
+	int intdum;
+
+#define HISTORY( it, ll, kk ) history[ ( (size_t)(it) * locnjob + (ll) ) * 2 + (kk) ]
+
+	for( i=0; i<locnjob; i++ ) strcpy( bseq[i], aseq[i] );
+
+	converged = 0;
+	if( cooling ) cut *= 2.0;
+	for( iterate=0; iterate<c->niter; iterate++ )
+	{
+		if( cooling ) cut *= 0.5;
+
+		if( iterate % 2 == 0 ) { lin = 0; ldf = +1; }
+		else                   { lin = locnjob - 2; ldf = -1; }
+
+		for( l=lin; l < locnjob-1 && l >= 0; l+=ldf )
+		{
+			for( k=0; k<2; k++ )
+			{
+				const int *r;
+				if( l == locnjob-2 ) k = 1;
+
+				fprintf( stderr, "STEP %03d-%03d-%d ", iterate+1, l+1, k );
+
+				/* OneClusterAndTheOther_fast */
+				memset( pair, 0, locnjob );
+				for( i=0, r=t->topol[l][k]; *r>-1; r++ ) { pair[*r] = 1; memlist1[i++] = *r; }
+				memlist1[i] = -1;
+				for( i=0, ii=0; i<locnjob; i++ ) if( !pair[i] ) memlist2[ii++] = i;
+				memlist2[ii] = -1;
+				s1 = memlist1[0];
+				s2 = memlist2[0];
+
+				if( c->weight == 0 )
+					for( i=0; i<locnjob; i++ ) effarr[i] = 1.0;
+				else
+					weight_from_branch( c->w, t, effarr, l, k );
+
+				for( i=0; i<locnjob; i++ ) strcpy( aseq[i], bseq[i] );
+				length = (int)strlen( aseq[0] );
+
+				clus1 = gather( memlist1, aseq, mseq1, effarr1, effarr, c->o->minimumweight );
+				clus2 = gather( memlist2, aseq, mseq2, effarr2, effarr, c->o->minimumweight );
+
+				mscore = sp_intergroup_score( c->sc, mseq1, mseq2, effarr1, effarr2, clus1, clus2, length );
+
+				dp_falign( c->ws, c->sc, &c->fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, c->alloclen, &intdum );
+
+				identity = !strcmp( aseq[s1], bseq[s1] );
+				identity *= !strcmp( aseq[s2], bseq[s2] );
+
+				length = (int)strlen( mseq1[0] );
+
+				if( identity )
+				{
+					tscore = mscore;
+					fprintf( stderr, " identical.   " );
+					converged++;
+				}
+				else
+				{
+					tscore = sp_intergroup_score( c->sc, mseq1, mseq2, effarr1, effarr2, clus1, clus2, length );
+					if( isnan( mscore ) ) fatal( "\n\nmscore became NaN" );
+					if( isnan( tscore ) ) fatal( "\n\ntscore became NaN" );
+					if( tscore > mscore - cut/100.0*mscore )
+					{
+						for( i=0; i<locnjob; i++ ) strcpy( bseq[i], aseq[i] );
+						fprintf( stderr, " accepted." );
+						converged = 0;
+					}
+					else
+					{
+						fprintf( stderr, " rejected." );
+						tscore = mscore;
+						converged++;
+					}
+				}
+				fprintf( stderr, "\r" );
+
+				HISTORY( iterate, l, k ) = tscore;
+
+				if( converged >= locnjob * 2 )
+				{
+					fprintf( stderr, "\nConverged.\n\n" );
+					goto end;
+				}
+				if( iterate >= 1 )
+				{
+					oscillating = 0;
+					for( ii=iterate-2; ii>=0; ii-=2 )
+					{
+						if( tscore == HISTORY( ii, l, k ) )
+						{
+							oscillating = 1;
+							break;
+						}
+					}
+					if( ( oscillating && !cooling ) || ( oscillating && cut < 0.001 && cooling ) )
+					{
+						fprintf( stderr, "\nOscillating.\n\n" );
+						goto end;
+					}
+				}
+			}
+		}
+	}
+end:
+#undef HISTORY
+	free( effarr ); free( effarr1 ); free( effarr2 );
+	free( mseq1 ); free( mseq2 );
+	free( memlist1 ); free( memlist2 );
+	free( pair );
+	free( history );
+}
+
+/* ---- dvtditr ----------------------------------------------------------- */
+
+/* commongappick: remove columns that are gaps in every sequence */
+static void remove_common_gaps( int nseq, char **seq )
+{
+	int i, j, count, len = (int)strlen( seq[0] );
+	int *map = xcalloc( len + 1, sizeof( int ) );
+	for( i=0, count=0; i<=len; i++ )
+	{
+		for( j=0; j<nseq; j++ ) if( seq[j][i] != '-' ) break;
+		if( j != nseq ) map[count++] = i;
+	}
+	for( j=0; j<nseq; j++ ) for( i=0; i<count; i++ ) seq[j][i] = seq[j][map[i]];
+	free( map );
+}
+
+void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char **aln, double **dist,
+                       char ***out, int **orderout )
+{
+	refine_ctx c;
+	rtree t;
+	wtree w;
+	guide_step *steps;
+	int i, j, iseg, nseg, nlenmax, *anchors, *order;
+	char **seq_g, **seq, **bseq, **res_g;
+
+	memset( &c, 0, sizeof c );
+	c.o = o;
+	c.sc = sc;
+	c.niter = o->niter;
+	c.weight = o->unweighted ? 0 : 4;
+	if( nseq == 2 )
+	{
+		c.weight = 0;
+		c.niter = 1;
+	}
+
+	nlenmax = (int)strlen( aln[0] );
+	c.alloclen = nlenmax * 9;
+	memset( &c.fa, 0, sizeof c.fa );
+	c.fa.dyn = (double (*)[26])sc->n_dis_consweight_multi;
+	c.fa.outgap = 1;
+	c.fa.fftscore = 1;
+	c.fa.legacygapcost = o->legacygapcost;
+	c.fa.kobetsubunkatsu = 1;
+	c.fa.fftkeika = 1;
+	if( nlenmax > 50000 && !o->nevermemsave )
+	{
+		fprintf( stderr, "\nnlenmax=%d, Switching to the memsave mode\n", nlenmax );
+		c.fa.memsave = 1;
+	}
+
+	seq_g = xcalloc( nseq, sizeof( char * ) );
+	seq = xcalloc( nseq, sizeof( char * ) );
+	bseq = xcalloc( nseq, sizeof( char * ) );
+	res_g = xcalloc( nseq, sizeof( char * ) );
+	for( i=0; i<nseq; i++ )
+	{
+		seq_g[i] = xcalloc( c.alloclen + 1, 1 );
+		seq[i] = xcalloc( c.alloclen + 1, 1 );
+		bseq[i] = xcalloc( c.alloclen + 1, 1 );
+		res_g[i] = xcalloc( c.alloclen + 1, 1 );
+		strcpy( seq_g[i], aln[i] );
+	}
+	remove_common_gaps( nseq, seq_g );
+
+	/* guide tree from the distances (fixed_musclesupg_double_treeout) */
+	steps = xcalloc( nseq, sizeof( guide_step ) );
+	guide_tree_cluster( nseq, dist, o->sueff, steps );
+	halfmtx_free( dist, nseq );
+	rtree_build( &t, nseq, steps );
+	c.t = &t;
+
+	order = xcalloc( nseq, sizeof( int ) );
+	{
+		const int *r;
+		j = 0;
+		for( r=t.topol[nseq-2][0]; *r!=-1; r++ ) order[j++] = *r;
+		for( r=t.topol[nseq-2][1]; *r!=-1; r++ ) order[j++] = *r;
+	}
+
+	if( c.weight == 4 && nseq > 2 )
+	{
+		wtree_build( &w, &t );
+		wtree_branch_weights( &w, &t );
+		c.w = &w;
+	}
+
+	fprintf( stderr, "\n" );
+	anchors = xcalloc( strlen( seq_g[0] ) + 3, sizeof( int ) );
+	nseg = search_anchors( sc, nseq, seq_g, anchors + 1 );
+	anchors[0] = 0;
+	anchors[nseg+1] = (int)strlen( seq_g[0] );
+	nseg += 2;
+
+	c.ws = dp_workspace_new();
+	{
+		int pos = 0;
+		for( iseg=0; iseg<nseg-1; iseg++ )
+		{
+			int tmplen = anchors[iseg+1] - anchors[iseg];
+			for( j=0; j<nseq; j++ )
+			{
+				memcpy( seq[j], seq_g[j] + anchors[iseg], tmplen );
+				seq[j][tmplen] = 0;
+			}
+			fprintf( stderr, "Segment %3d/%3d %4d-%4d\n", iseg+1, nseg-1, pos+1, pos+1+tmplen );
+			tree_dependent_iteration( &c, nseq, seq, bseq );
+			for( i=0; i<nseq; i++ ) strcat( res_g[i], bseq[i] );
+			pos = (int)strlen( res_g[0] );
+		}
+	}
+	fprintf( stderr, "done\n" );
+	dp_workspace_free( c.ws );
+
+	if( c.w ) wtree_free( &w, nseq );
+	rtree_free( &t );
+	free( steps );
+	free( anchors );
+	for( i=0; i<nseq; i++ ) { free( seq_g[i] ); free( seq[i] ); free( bseq[i] ); }
+	free( seq_g ); free( seq ); free( bseq );
+	*out = res_g;
+	*orderout = order;
+}

@@ -1,4 +1,4 @@
-# Handover note (2026-11-30, after M1)
+# Handover note (2026-11-30, after M2)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -19,13 +19,17 @@ modes are out of scope. The user is fine with C (no C++).
   `cli seqio scoring matrices kmer tree halfmtx progressive dpalign fftalign
   msalign` (listed in Makefile `MODULES`). The table in PLAN.md maps each
   module to the upstream code it replaces.
+- **M2 done**: FFT-NS-i / NW-NS-i (`--maxiterate N`, capped at 16).
+  New modules `refine` (dndpre + dvtditr + TreeDependentIteration +
+  treeOperation) and `spscore`; see "M2 result" in PLAN.md.
 - Not yet supported (cli.c refuses with "not supported (yet)"):
-  `--maxiterate > 0`, `--localpair/--globalpair/--genafpair`, `--auto`,
+  `--localpair/--globalpair/--genafpair`, `--auto`,
   `--add*`, `--adjustdirection*`, `--anysymbol/--preservecase`, `--parttree`,
   `--aamatrix`, `--treeout`, `--merge`, `--seed`, `--text`. `--thread` is
   accepted but runs single-threaded (threading is M6).
-- `make test-all` therefore fails on the non-M1 cases; `make test` runs the
-  29 M1 cases (`tests/m1_cases` is the name regex).
+- `make test-all` therefore fails on the M3+ cases; `make test` runs the
+  35 supported cases (`tests/supported_cases` is the name regex; add a
+  milestone's cases there when it is done).
 
 ## Local environment (not in git)
 
@@ -43,11 +47,14 @@ modes are out of scope. The user is fine with C (no C++).
 
 ## Verification (run before every commit)
 
-- `make check` = `make test` (29 cases vs `tests/expected/`) + `make unit`
+- `make check` = `make test` (35 cases vs `tests/expected/`) + `make unit`
   (differential tests in `tests/unit/`, linked against upstream objects) +
-  200 random cases from `tools/fuzz_compare.py`.
-- Bigger fuzz: `python3 -I tools/fuzz_compare.py -n 2000 -s <seed>`.
-  Its option pool is `OPTION_SETS["m1"]`; add a new set per milestone.
+  100 random `m1` and 100 random `m2` cases from `tools/fuzz_compare.py`.
+- Bigger fuzz: `python3 -I tools/fuzz_compare.py -n 2000 -s <seed> --options m2`.
+  Option pools are `OPTION_SETS[...]`; `FORCED[set]` adds one option group
+  to every case (m2: a `--maxiterate` value).  Add a set per milestone.
+  Cases where the oracle exceeds 600 s are skipped (reported as SKIP);
+  75 x 1200 aa with 16 iterations can take ~9 min.
 - Long-sequence (memsave, > 30 kb) path: generate ~4 x 33 kb DNA and compare
   with `ref/bin/mafft`, with and without `--nofft` (not automated yet).
 
@@ -84,34 +91,24 @@ The transplant phase used for M1 (copying upstream into `src/`, unifdef,
 - `mltaln.h` defines a `rnd()` macro; upstream objects are built with
   `-Denablemultithread`, so tests must be too (TLS globals).
 
-## Next: M2, iterative refinement (FFT-NS-i, NW-NS-i)
+## Next: M3, L-INS-i / G-INS-i / E-INS-i (and -1 variants)
 
-Cases: `fftnsi_p_small fftnsi_p_med fftnsi2_p_med fftnsi_d_med
-fftnsi_rhodopsin nwnsi_p_small` (+ `auto_p_large` later, M4).
+Cases: the `linsi*`, `ginsi*`, `einsi*`, `lins1*`, `gins1*` entries in
+`tests/cases.txt` (16).  Upstream pipeline (trace `linsi_p_small`):
+`tbfast` (which in this version also runs the pairwise local/global/genaf
+alignments itself, writing localhom tables) and then `dvtditr` with
+constraints (`-l $weighti`, `constraint = 2`, `bunkatsu = 0`).
 
-Upstream pipeline (from `build/trace/fftnsi_p_small`):
+Notes from M2 that apply:
+- `refine.c` ported only the unconstrained dvtditr path (score_check 1, no
+  localhom, `alg 'A'`, `kobetsubunkatsu`).  The constrained path uses
+  `part_imp_match_init_strict` / `partA__align` (`partSalignmm.c`) and
+  `imp_match_out_sc`; extend `tree_dependent_iteration` with those rather
+  than writing a second loop.  With `-l` the anchors are not searched
+  (`!bunkatsu` -> one segment).
+- dvtditr's own option parser is `dvtditr_args_to_opts` in cli.c; check
+  which options tbfast/dvtditr get in the script (`$localparam`, `$algoptit`).
+- Start again with stage traces + coverage restricted to the M3 cases.
 
-```
-disttbfast -q 0 -E 2 ... (as M1)                          -> pre
-dndpre  -y hat2 -b 62 -M 2 -C 0              < pre         -> hat2 (distance matrix from the alignment)
-dvtditr -W 0.00001 -E 0.0 -s 0.0 -C 0 -t 0 -F -z 50 -b 62 -f -1.53 -Q 100.0 -h 0
-        -I 16 -X 0.1 -p BAATARI2 -K 0        < pre (+hat2) -> pre (refined), infile.tree
-```
-
-Notes:
-- cli.c caps `--maxiterate` at 16 (`iteratelimit` for BAATARI2) and the
-  strategy name becomes `FFT-NS-i` / `NW-NS-i`; script logic for this is in
-  `mafft-upstream/core/mafft.tmpl` around lines 1510-1520 and 2690-2700.
-- Upstream code: `dndpre.c`, `dvtditr.c`, `tditeration.c`, plus kernels it
-  calls with different arguments (Falign with `kobetsubunkatsu`/`fftkeika`,
-  A__align/`*_variousdist` variants with `scoringmatrices`). `dp_fft_args`
-  already has `kobetsubunkatsu` and `fftkeika` fields, but they are not
-  covered by tests yet.
-- Start with `tools/coverage.sh`-style coverage restricted to the M2 cases
-  (see how M1 did it: reset `.gcda`, run `tests/run_tests.sh -j 1 -k <regex>`
-  with the instrumented `mafft`, then `gcov_view.py`).
-
-After M2: M3 (L/G/E-INS-i: `tbfast`, which in this version also runs the
-pairwise local/global alignment itself; see trace `linsi_p_small`), M4
-(`--auto`, `--add*`, `--adjustdirection*`, `--anysymbol`), M5 (parttree),
-M6 (threads on per-thread `dp_workspace`, then performance).
+After M3: M4 (`--auto`, `--add*`, `--adjustdirection*`, `--anysymbol`), M5
+(parttree), M6 (threads on per-thread `dp_workspace`, then performance).

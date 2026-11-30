@@ -19,6 +19,7 @@
 #include "tree.h"
 #include "halfmtx.h"
 #include "dpalign.h"
+#include "spscore.h"
 
 static void *xcalloc( size_t n, size_t sz )
 {
@@ -45,45 +46,6 @@ static void strip_gaps( char *out, const char *in )
 	*out = 0;
 }
 
-/* ---- sum-of-pairs score of two aligned sequences (naivepairscore11) ---- */
-
-static double pairscore( const scoring *sc, const char *seq1, const char *seq2, int penal )
-{
-	size_t len = strlen( seq1 );
-	char *s1 = xcalloc( len + 1, 1 ), *s2 = xcalloc( len + 1, 1 ), *p1, *p2, *r1 = s1, *r2 = s2;
-	double vali = 0.0;
-
-	/* drop columns that are gaps in both (commongappickpair) */
-	for( ; *seq1; seq1++, seq2++ )
-	{
-		if( *seq1 == '-' && *seq2 == '-' ) continue;
-		*r1++ = *seq1;
-		*r2++ = *seq2;
-	}
-	*r1 = *r2 = 0;
-
-	p1 = s1; p2 = s2;
-	while( *p1 )
-	{
-		if( *p1 == '-' )
-		{
-			vali += (double)penal;
-			while( *p1 == '-' ) { p1++; p2++; }
-			continue;
-		}
-		if( *p2 == '-' )
-		{
-			vali += (double)penal;
-			while( *p2 == '-' ) { p1++; p2++; }
-			continue;
-		}
-		vali += (double)sc->amino_dis[(unsigned char)*p1++][(unsigned char)*p2++];
-	}
-	free( s1 );
-	free( s2 );
-	return vali;
-}
-
 /* ---- distances from an alignment (msadistmtxthread) --------------------- */
 
 static void msa_distances( const scoring *sc, int nseq, char **aln, const int *selfscore, double **mtx )
@@ -100,7 +62,7 @@ static void msa_distances( const scoring *sc, int nseq, char **aln, const int *s
 				d = 2.0;
 			else
 			{
-				d = ( 1.0 - pairscore( sc, aln[i], aln[j], sc->penalty_dist ) / bunbo ) * 2.0;
+				d = ( 1.0 - sp_pairscore( sc, aln[i], aln[j], sc->penalty_dist ) / bunbo ) * 2.0;
 				if( d > 10 ) d = 10.0;
 			}
 			if( d < 0.0 )
@@ -333,7 +295,7 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		if( calcpairdists )
 		{
 			selfscore = xcalloc( nseq, sizeof( int ) );
-			for( i=0; i<nseq; i++ ) selfscore[i] = (int)pairscore( sc, seq[i], seq[i], sc->penalty_dist );
+			for( i=0; i<nseq; i++ ) selfscore[i] = (int)sp_pairscore( sc, seq[i], seq[i], sc->penalty_dist );
 		}
 
 		fprintf( stderr, "Progressive alignment %d/%d... \n", iguidetree+1, o->nguidetree );

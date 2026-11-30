@@ -816,14 +816,14 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 		}
 		if( fa->kobetsubunkatsu && fa->fftkeika ) commongappick( clus2, tmpres2 );
 
-		if( clus1 == 1 && clus2 == 1 )
+		pa.headgp = headgp;
+		pa.tailgp = tailgp;
+		if( fa->memsave )   /* alg 'M': even for two single sequences */
+			totalscore += dp_align_profile_memsave( sc, &pa, tmpres1, tmpres2, eff1, eff2, clus1, clus2, alloclen );
+		else if( clus1 == 1 && clus2 == 1 )
 			totalscore += dp_align11( ws, sc, fa->dyn, tmpres1[0], tmpres2[0], alloclen, headgp, tailgp, '-' );
 		else
-		{
-			pa.headgp = headgp;
-			pa.tailgp = tailgp;
 			totalscore += dp_align_profile( ws, sc, &pa, tmpres1, tmpres2, eff1, eff2, clus1, clus2, alloclen );
-		}
 
 		nlen = (int)strlen( tmpres1[0] );
 		if( totallen + nlen > alloclen )

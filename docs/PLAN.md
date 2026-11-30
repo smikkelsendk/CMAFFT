@@ -92,7 +92,7 @@ Rules:
 |---|---|---|
 | M0 | foundation: oracle, corpus, coverage, stage traces | ✅ done |
 | M1 | `seqio` + `scoring` + `kmer` + `tree` + `dpalign` + `fftalign` + `msalign` + `progressive` → FFT-NS-1/2, NW-NS | ✅ 29 cases; no upstream code left in `src/` |
-| M2 | `refine` → FFT-NS-i, NW-NS-i | +6 |
+| M2 | `refine` → FFT-NS-i, NW-NS-i | ✅ +6 (35 cases) |
 | M3 | `pairwise` + `tbfast` path → L/G/E-INS-1/i | +16 |
 | M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | +12 |
 | M5 | `parttree` | +2 |
@@ -148,6 +148,35 @@ upstream's own code (`make unit`); 2000/2000 random comparisons; 33 kb
 inputs for the memsave path. Larger benchmarks (1000 proteins x 300 aa,
 200 x 3 kb DNA): identical output, 7-17% faster than upstream, similar
 memory.
+
+### M2 result
+
+FFT-NS-i and NW-NS-i (`--maxiterate N`) run in-process:
+
+| module | replaces (upstream) |
+|---|---|
+| `refine.c` | `dndpre` main (distances from the alignment, incl. the 3-decimal rounding of the `hat2` file), `dvtditr` main (tree, conserved-block anchors via `searchAnchors`, segments), `TreeDependentIteration`, `treeOperation.c` (unrooted tree, branch weights, per-branch sequence weights) |
+| `spscore.c` | `naivepairscore11`/`naivepairscorefast`, `intergroup_score` (shared with `progressive.c`) |
+| `fftalign.c` | gained `memsave` (upstream `alg 'M'` inside `Falign`, used by dvtditr when the alignment is > 50 000 columns) |
+
+`cli.c` builds the `dndpre`/`dvtditr` argument vectors as the script does and
+parses them with stage-specific parsers (dndpre gets no gap penalties;
+dvtditr gets `-f`/`-Q`/`-h` but not `-g`, and `-Q` < 100 becomes 2.0).
+
+Verification: 35/35 regression cases; 1000 random `m2` cases (M1 options
+plus a forced `--maxiterate`) identical (one needed ~9 min per program and
+was compared without the timeout); 1/2 sequences, conserved inputs that
+split into segments, and 51 kb DNA (memsave in both stages) checked by hand.
+Coverage of `refine.c` over random inputs: everything except the distance
+clamps (negative / > 9) and error exits.
+
+Mutation checks: the regression cases catch missing hat2 rounding, missing
+MINLEN and the iteration direction; the fuzz additionally catches perturbed
+branch weights.  Not caught by either: the `minimumweight` floor (weights
+< 1e-5 need large trees) and the doubled gap-row term in `intergroup_score`,
+which adds nothing because the gap row of the score matrix is zero for all
+built-in models (kept anyway, as upstream).  No separate differential unit test was written for M2; the
+end-to-end oracle covers the same ground.
 
 ### Lessons for M2+
 

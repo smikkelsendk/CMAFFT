@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, "ref", "bin", "mafft")
 NEW = os.path.join(ROOT, "build", "cmafft")
 OUT = os.path.join(ROOT, "build", "fuzz")
+TIMEOUT = 600
 
 AA = "ARNDCQEGHILKMFPSTWYV"
 NT = "ACGT"
@@ -36,6 +37,13 @@ OPTION_SETS = {
         ["--amino"], ["--nuc"], ["--reorder"], ["--clustalout"], ["--phylipout"],
         ["--linelength", "-1"], ["--linelength", "80"],
     ],
+}
+# milestone 2: iterative refinement, combined with the M1 options
+OPTION_SETS["m2"] = OPTION_SETS["m1"]
+# one of these is added to every case of the set
+FORCED = {
+    "m2": [["--maxiterate", "1000"], ["--maxiterate", "1000"], ["--maxiterate", "2"],
+           ["--maxiterate", "1"], ["--maxiterate", "5"], ["--maxiterate", "20"]],
 }
 
 
@@ -81,7 +89,10 @@ def make_input(rng):
 
 
 def run(cmd):
-    p = subprocess.run(cmd, capture_output=True, timeout=600)
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "timeout", b""
     return p.returncode, p.stdout
 
 
@@ -92,10 +103,15 @@ def one(case):
     opts = []
     for _ in range(rng.choice([0, 1, 1, 2, 3])):
         opts += rng.choice(OPTION_SETS[optset])
+    if optset in FORCED:
+        opts += rng.choice(FORCED[optset])
     path = os.path.join(OUT, f"case{idx}.fa")
     with open(path, "w") as f:
         f.write(text)
     ref = run([REF] + opts + [path])
+    if ref[0] == "timeout":  # the oracle is too slow on this one; skip it
+        os.remove(path)
+        return idx, True, opts, path, "timeout", None
     new = run([NEW] + opts + [path])
     ok = ref == new
     if ok:
@@ -112,13 +128,16 @@ def main():
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     cases = [(i, a.s * 1000003 + i, a.options) for i in range(a.n)]
-    fails = 0
+    fails = skipped = 0
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
         for idx, ok, opts, path, rrc, nrc in ex.map(one, cases):
+            if rrc == "timeout":
+                skipped += 1
+                print(f"SKIP case {idx}: oracle timed out ({' '.join(opts)})")
             if not ok:
                 fails += 1
                 print(f"DIFF case {idx}: {' '.join(opts)} {path} (rc ref {rrc}, new {nrc})")
-    print(f"{a.n - fails}/{a.n} identical")
+    print(f"{a.n - fails - skipped}/{a.n - skipped} identical" + (f" ({skipped} skipped)" if skipped else ""))
     sys.exit(1 if fails else 0)
 
 
