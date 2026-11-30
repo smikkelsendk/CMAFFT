@@ -91,7 +91,7 @@ Rules:
 | # | milestone | cases that must pass |
 |---|---|---|
 | M0 | foundation: oracle, corpus, coverage, stage traces | ✅ done |
-| M1 | `seqio` + `alphabet` + `scoring` + `distance` + `tree` + `profile` + `fftanchor` + `progressive` → FFT-NS-1/2, NW-NS | 30 `disttbfast → f2cl` cases |
+| M1 | `seqio` + `alphabet` + `scoring` + `distance` + `tree` + `profile` + `fftanchor` + `progressive` → FFT-NS-1/2, NW-NS | 29 `disttbfast → f2cl` cases — phase 1 + 2a ✅, 2b in progress |
 | M2 | `refine` → FFT-NS-i, NW-NS-i | +6 |
 | M3 | `pairwise` + `tbfast` path → L/G/E-INS-1/i | +16 |
 | M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | +12 |
@@ -101,3 +101,31 @@ Rules:
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
 `order`) and then end to end.
+
+## How each milestone is ported
+
+Rewriting MAFFT's kernels from scratch would be risky: results depend on
+cross-call state (for example `A__align` reuses profiles based on static
+"previous call" variables) and on exact floating point order. Each
+milestone therefore goes through three phases, with the regression tests
+green after every step:
+
+1. **Transplant.** Copy the upstream files a pipeline needs into `src/`,
+   turn the stage `main()`s into functions that read and write in-memory
+   streams, and drive them from `cli.c`. Output is identical by construction.
+2. **Prune.** (a) `unifdef` resolves constant conditionals and drops the
+   pthread code; each file is checked to preprocess to the same tokens.
+   Functions the linker reports as unreachable (`--gc-sections`) are deleted.
+   (b) Branches for options cmafft will never support are removed by hand.
+3. **Restructure.** Split into the modules above, replace globals with
+   `aln_params` / `workspace` structs, replace in-memory FASTA hand-offs with
+   data structures, then optimise.
+
+### M1 progress
+
+- Phase 1 (commit `28b9c9e`): `cmafft` runs FFT-NS-1/2 and NW-NS in one
+  process; `cli.c` replaces `mafft.tmpl` for these options, `seqio.c`
+  replaces `f2cl`. 29/29 cases identical; about 2x faster end to end than the
+  script, because there are no temp files or extra processes.
+- Phase 2a (commit `381eb7d`): 64k → 28k lines.
+- Phase 2b / 3: next.

@@ -4,7 +4,7 @@ A single-binary C reimplementation of the [MAFFT](https://mafft.cbrc.jp/alignmen
 multiple sequence aligner. It keeps MAFFT's output byte for byte while removing
 the shell-script driver, the helper programs, the temp files and the global state.
 
-Status: **M0 (foundation)**. See [docs/PLAN.md](docs/PLAN.md).
+Status: **M1 in progress** (FFT-NS-1/2 and NW-NS work, byte-identical to upstream). See [docs/PLAN.md](docs/PLAN.md).
 
 ## Setup
 
@@ -28,3 +28,11 @@ tools/coverage.sh               # which upstream functions are actually used
 
 Derived from MAFFT, Copyright (c) 2009 Kazutaka Katoh, BSD license. See
 [LICENSE](LICENSE).
+
+## Building
+
+```sh
+make            # builds build/cmafft
+make test       # M1 regression cases
+build/cmafft --clustalout input.fa > out.aln
+```
