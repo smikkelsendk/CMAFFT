@@ -16,6 +16,7 @@
 #include "kmer.h"
 #include "tree.h"
 #include "halfmtx.h"
+#include "dpalign.h"
 
 static void *xcalloc( size_t n, size_t sz )
 {
@@ -142,6 +143,7 @@ static int gather( const int *members, char **aseq, char **mseq, double *peff, c
 static void merge_along_tree( const progressive_opts *o, const scoring *sc, int nseq, int *nlen,
                               char **aseq, int *alloclen, const guide_step *steps, const double *eff )
 {
+	dp_workspace *ws = dp_workspace_new();
 	double *effarr1 = xcalloc( nseq, sizeof( double ) );
 	double *effarr2 = xcalloc( nseq, sizeof( double ) );
 	char **mseq1 = xcalloc( nseq, sizeof( char * ) );
@@ -213,13 +215,14 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 			if( alg == 'M' )
 				MSalignmm( dynamicmtx, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, NULL, NULL, NULL, NULL, NULL, 0, NULL, o->outgap, o->outgap, cpmxchild0, cpmxchild1, cpmxhist+l, orieff1, orieff2 );
 			else if( clus1 == 1 && clus2 == 1 )
-				G__align11( dynamicmtx, mseq1, mseq2, *alloclen, o->outgap, o->outgap );
+				dp_align11( ws, sc, (double (*)[26])sc->n_dis_consweight_multi, mseq1[0], mseq2[0], *alloclen, o->outgap, o->outgap, '-' );
 			else
 				A__align( dynamicmtx, sc->penalty, sc->penalty_ex, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, 0, &dumdb, NULL, NULL, NULL, NULL, NULL, 0, NULL, o->outgap, o->outgap, mem0[0], 1, cpmxchild0, cpmxchild1, cpmxhist+l, orieff1, orieff2 );
 		}
 		nlen[m1] = 0.5 * ( nlen[m1] + nlen[m2] );
 	}
 	kernel_cleanup();
+	dp_workspace_free( ws );
 
 	for( l=0; l<nseq-1; l++ ) if( cpmxhist[l] ) FreeDoubleMtx( cpmxhist[l] );
 	free( cpmxhist );
