@@ -91,7 +91,7 @@ Rules:
 | # | milestone | cases that must pass |
 |---|---|---|
 | M0 | foundation: oracle, corpus, coverage, stage traces | ✅ done |
-| M1 | `seqio` + `alphabet` + `scoring` + `distance` + `tree` + `profile` + `fftanchor` + `progressive` → FFT-NS-1/2, NW-NS | 29 `disttbfast → f2cl` cases — phase 1 + 2a ✅, 2b in progress |
+| M1 | `seqio` + `scoring` + `kmer` + `tree` + `dpalign` + `fftalign` + `msalign` + `progressive` → FFT-NS-1/2, NW-NS | ✅ 29 cases; no upstream code left in `src/` |
 | M2 | `refine` → FFT-NS-i, NW-NS-i | +6 |
 | M3 | `pairwise` + `tbfast` path → L/G/E-INS-1/i | +16 |
 | M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | +12 |
@@ -121,30 +121,39 @@ green after every step:
    `aln_params` / `workspace` structs, replace in-memory FASTA hand-offs with
    data structures, then optimise.
 
-### M1 progress
+### M1 result
 
-- Phase 1 (`28b9c9e`): `cmafft` runs FFT-NS-1/2 and NW-NS in one process;
-  `cli.c` replaces `mafft.tmpl` for these options, `seqio.c` replaces `f2cl`.
-- Phase 2a (`381eb7d`): unifdef + linker GC, 64k -> 28k lines.
-- Phase 3, done:
-  - `scoring.c` / `matrices.c` replace `constants()` (`8805840`), verified by
-    `tests/unit/diff_scoring.c` against upstream over 2048 settings.
-  - `kmer.c`, `tree.c`, `progressive.c` and the input parser in `seqio.c`
-    replace the disttbfast driver (`ba9578e`); legacy code that became
-    unreachable was removed, 28k -> 19k lines (`7839acf`).
-- Phase 3, remaining: the group-to-group aligners and their helpers
-  (`Falign.c`, `fft*.c`, `Salignmm.c` A__align, `Galign11.c` G__align11,
-  `MSalignmm.c`, `tddis.c`, `mltaln9.c`), which still read globals set by
-  `legacy_bridge.c`. They get explicit `scoring` / workspace parameters
-  next; then `legacy_bridge.c`, `disttbfast.c`, `defs.c` and `mltaln.h`
-  can go.
+All of FFT-NS-1/2 and NW-NS runs on new, global-free modules (6.8k lines,
+built with `-Wall -Wextra`):
 
-### Verification status
+| module | replaces (upstream) |
+|---|---|
+| `cli.c` | `mafft.tmpl` (option handling, strategy selection) |
+| `seqio.c` | `f2cl`, input parsing in `io.c` |
+| `scoring.c`, `matrices.c` | `constants()`, `blosum.c`, `JTT.c` |
+| `kmer.c` | 6-mer distances in `disttbfast.c` |
+| `tree.c` | guide tree, leaf order, weights (`mltaln9.c`) |
+| `progressive.c` | `disttbfast()` / `treebase()` |
+| `dpalign.c` | `G__align11`, `A__align` (incl. profile cache and reuse) |
+| `fftalign.c` | `Falign`, `Falign_udpari_long`, `fft`, `fftFunctions.c` |
+| `msalign.c` | `MSalignmm` (linear memory, > 30 kb) |
 
-- `make test`: 29/29 M1 regression cases byte-identical.
-- `make unit`: scoring differential test, 152M checks, 0 mismatches.
-- `tools/fuzz_compare.py`: random inputs and option combinations vs.
-  upstream; 2100+ cases identical. It found two real bugs (`--unweight`
-  ignored; memsave switch not reaching the kernels), both fixed.
-- A 4 x 33 kb nucleotide input exercises the memsave aligner (MSalignmm);
-  identical with and without `--nofft`.
+All scratch memory lives in a `dp_workspace`; scoring is an immutable
+`scoring` struct. The order of floating point operations, and upstream
+quirks that affect results, are kept on purpose and documented at the
+places they occur.
+
+Verification: 29/29 regression cases; differential tests against
+upstream's own code (`make unit`); 2000/2000 random comparisons; 33 kb
+inputs for the memsave path. Larger benchmarks (1000 proteins x 300 aa,
+200 x 3 kb DNA): identical output, 7-17% faster than upstream, similar
+memory.
+
+### Lessons for M2+
+
+- Differential tests that link upstream's objects and simulate whole runs
+  found no porting errors in the kernels, but mutation checks showed which
+  paths they actually exercise; keep doing both.
+- Reading code through a "drop the debug prints" filter can hide that an
+  `if` without braces guarded a print; check such spots in the raw source.
+- `tools/prune_unreachable.sh` must only touch legacy files.
