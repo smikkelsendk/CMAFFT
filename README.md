@@ -4,6 +4,8 @@ A single-binary C reimplementation of the [MAFFT](https://mafft.cbrc.jp/alignmen
 multiple sequence aligner. It keeps MAFFT's output byte for byte while removing
 the shell-script driver, the helper programs, the temp files and the global state.
 
+New session? Start with [docs/HANDOVER.md](docs/HANDOVER.md).
+
 Status: **M1 done**: FFT-NS-1/2 and NW-NS, byte-identical to upstream MAFFT 7.526, no upstream code in `src/`. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Setup
