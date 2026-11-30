@@ -1,6 +1,3 @@
-#if 0
-#include "mltaln.h"
-#endif
 #define DEFAULTGOP_J -1530
 #define DEFAULTGEP_J   -00 
 #define DEFAULTOFS_J  -123  /* +10 -- -50  teido ka ? */

@@ -2,11 +2,6 @@
 
 #define _XOPEN_SOURCE
 
-#if USE_XCED
-#include "config.h"
-#include "share.h"
-#else
-#endif
 
 #include "mafft.h"
 #include <stdio.h>
@@ -20,19 +15,10 @@
 //#include <double.h>
 #include <limits.h>
 #include <stdarg.h>
-#ifdef enablemultithread
-#include <pthread.h>
-#include <sys/stat.h>
-#include <fcntl.h>
-#endif
-#ifndef _MSC_VER
 #include <unistd.h>
-#endif
-#if !defined(mingw) && !defined(_MSC_VER)
 #include <sys/resource.h> // for setstacksize, 2016/Jun
 #include <sys/shm.h> // shared memory
 #include <sys/mman.h> // shm_open
-#endif
 
 
 
@@ -343,11 +329,7 @@ typedef struct _gappos
 #include "dp.h"
 #include "functions.h"
 
-#ifdef enablemultithread
-#define TLS __thread
-#else
 #define TLS 
-#endif
 
 extern TLS int commonAlloc1;
 extern TLS int commonAlloc2;

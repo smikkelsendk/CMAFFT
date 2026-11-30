@@ -5,27 +5,7 @@
 
 #define DEBUG 0
 
-void keika( char *str, int current, int all )
-{
-	if( current == 0 )
-		fprintf( stderr, "%s :         ", str );
 
-		fprintf( stderr, "\b\b\b\b\b\b\b\b" );
-		fprintf( stderr, "%3d /%3d", current+1, all+1 );
-
-	if( current+1 == all )
-		fprintf( stderr, "\b\b\b\b\b\b\b\bdone.     \n" );
-}
-
-double maxItch( double *soukan, int size )
-{
-	int i;
-	double value = 0.0;
-	double cand;
-	for( i=0; i<size; i++ ) 
-		if( ( cand = soukan[i] ) > value ) value = cand;
-	return( value );
-}
 
 void calcNaiseki( Fukusosuu *value, Fukusosuu *x, Fukusosuu *y )
 {
@@ -69,16 +49,6 @@ Fukusosuu **AllocateFukusosuuMtx( int l1, int l2 )
 	return( value );
 }
 
-Fukusosuu ***AllocateFukusosuuCub( int l1, int l2, int l3 )
-{
-	Fukusosuu ***value;
-	int i;
-	value = calloc( l1+1, sizeof( Fukusosuu ** ) );
-	if( !value ) ErrorExit( "Cannot allocate Fukusosuu" );
-	for( i=0; i<l1; i++ ) value[i] = AllocateFukusosuuMtx( l2, l3 );
-	value[l1] = NULL;
-	return( value );
-}
 
 void FreeFukusosuuVec( Fukusosuu *vec )
 {
@@ -112,15 +82,6 @@ int getKouho( int *kouho, int nkouho, double *soukan, int nlen2 )
 				max = tmp;
 			}
 		}
-#if 0
-		if( max < 0.15 )
-		{
-			break;
-		}
-#endif
-#if 0
-		fprintf( stderr, "Kouho No.%d, pos=%d, score=%f, lag=%d\n", j, ikouho, soukan[ikouho], ikouho-nlen4 );
-#endif
 		soukan[ikouho] = -9999.9;
 		kouho[j] = ( ikouho - nlen4 );
 	}
@@ -132,9 +93,6 @@ void zurasu2( int lag, int    clus1, int    clus2,
 		 			   char **aseq1, char **aseq2 )
 {
 	int i;
-#if 0
-	fprintf( stderr, "### lag = %d\n", lag );
-#endif
 	if( lag > 0 )
 	{
 		for( i=0; i<clus1; i++ ) aseq1[i] = seq1[i];
@@ -147,25 +105,6 @@ void zurasu2( int lag, int    clus1, int    clus2,
 	}
 }
 
-void zurasu( int lag, int    clus1, int    clus2, 
-                      char  **seq1, char  **seq2, 
-					  char **aseq1, char **aseq2 )
-{
-	int i;
-#if DEBUG
-	fprintf( stderr, "lag = %d\n", lag );
-#endif
-	if( lag > 0 )
-	{
-		for( i=0; i<clus1; i++ ) strcpy( aseq1[i], seq1[i] );
-		for( i=0; i<clus2; i++ ) strcpy( aseq2[i], seq2[i]+lag );
-	}
-	else
-	{
-		for( i=0; i<clus1; i++ ) strcpy( aseq1[i], seq1[i]-lag );
-		for( i=0; i<clus2; i++ ) strcpy( aseq2[i], seq2[i] );
-	}
-}
 
 
 int alignableReagion( int    clus1, int    clus2, 
@@ -189,20 +128,7 @@ int alignableReagion( int    clus1, int    clus2,
 	static TLS int *hat1 = NULL;
 	static TLS int *hat2 = NULL;
 	int pre1, pre2;
-#if 0
-	char **seq1pt;
-	char **seq2pt;
-	double *eff1pt;
-	double *eff2pt;
-#endif
 
-#if 0
-	fprintf( stderr, "### In alignableRegion, clus1=%d, clus2=%d \n", clus1, clus2 );
-	fprintf( stderr, "seq1[0] = %s\n", seq1[0] );
-	fprintf( stderr, "seq2[0] = %s\n", seq2[0] );
-	fprintf( stderr, "eff1[0] = %f\n", eff1[0] );
-	fprintf( stderr, "eff2[0] = %f\n", eff2[0] );
-#endif
 
 	if( clus1 == 0 )
 	{
@@ -250,14 +176,7 @@ int alignableReagion( int    clus1, int    clus2,
 			prf1[j] = 0.0;
 			prf2[j] = 0.0;
 		}
-#if 0
-		seq1pt = seq1;
-		eff1pt = eff1;
-		j = clus1;
-		while( j-- ) prf1[amino_n[(*seq1pt++)[i]]] += *eff1pt++;
-#else
 		for( j=0; j<clus1; j++ ) prf1[amino_n[(unsigned char)seq1[j][i]]] += eff1[j];
-#endif
 		for( j=0; j<clus2; j++ ) prf2[amino_n[(unsigned char)seq2[j][i]]] += eff2[j];
 
 		/* make hats */
@@ -297,20 +216,9 @@ int alignableReagion( int    clus1, int    clus2,
 	for( i=1; i<len-fftWinSize; i++ )
 	{
 		score = score - stra[i-1] + stra[i+fftWinSize-1];
-#if TMPTMPTMP
-		fprintf( stderr, "%d %10.0f   ? %10.0f\n", i, score, threshold );
-#endif
 
 		if( score > threshold )
 		{
-#if 0
-			seg->start = i;
-			seg->end = i;
-			seg->center = ( seg->start + seg->end + fftWinSize ) / 2 ;
-			seg->score = score;
-			status = 0;
-			value++;
-#else
 			if( !status )
 			{
 				status = 1;
@@ -320,7 +228,6 @@ int alignableReagion( int    clus1, int    clus2,
 			}
 			length++;
 			cumscore += score;
-#endif
 		}
 		if( score <= threshold || length > SEGMENTSIZE )
 		{
@@ -332,9 +239,6 @@ int alignableReagion( int    clus1, int    clus2,
 					seg->end = i;
 					seg->center = ( seg->start + seg->end + fftWinSize ) / 2 ;
 					seg->score = cumscore;
-#if 0
-					fprintf( stderr, "%d-%d length = %d, score = %f, value = %d\n", seg->start, seg->end, length, cumscore, value );
-#endif
 					if( length > SEGMENTSIZE )
 					{
 						(seg+0)->skipForeward = 1;
@@ -362,14 +266,8 @@ int alignableReagion( int    clus1, int    clus2,
 		seg->start = starttmp;
 		seg->center = ( starttmp + i + fftWinSize ) / 2 ;
 		seg->score = cumscore;
-#if 0
-fprintf( stderr, "%d-%d length = %d\n", seg->start, seg->end, length );
-#endif
 		value++;
 	}
-#if TMPTMPTMP
-	exit( 0 );
-#endif
 //	fprintf( stderr, "returning %d\n", value );
 	return( value );
 }
@@ -430,19 +328,6 @@ void blockAlign2( int *cut1, int *cut2, Segment **seg1, Segment **seg2, double *
         crossscore = AllocateDoubleMtx( crossscoresize, crossscoresize );
     }
 
-#if 0
-	for( i=0; i<*ncut-2; i++ )
-		fprintf( stderr, "%d.start = %d, score = %f\n", i, seg1[i]->start, seg1[i]->score );
-
-	for( i=0; i<*ncut; i++ )
-		fprintf( stderr, "i=%d, cut1 = %d, cut2 = %d\n", i, cut1[i], cut2[i] );
-	for( i=0; i<*ncut; i++ ) 
-	{
-		for( j=0; j<*ncut; j++ )
-			fprintf( stderr, "%#4.0f ", ocrossscore[i][j] );
-		fprintf( stderr, "\n" );
-	}
-#endif
 
 	for( i=0; i<*ncut; i++ ) for( j=0; j<*ncut; j++ )  /* mudadanaa */
 		crossscore[i][j] = ocrossscore[i][j];
@@ -454,9 +339,6 @@ void blockAlign2( int *cut1, int *cut2, Segment **seg1, Segment **seg2, double *
 
 	for( i=1; i<*ncut; i++ )
 	{
-#if 0
-		fprintf( stderr, "### i=%d/%d\n", i,*ncut );
-#endif
 		for( j=1; j<*ncut; j++ )
 		{
 			pointi = 0; maxi = 0.0;
@@ -507,14 +389,6 @@ void blockAlign2( int *cut1, int *cut2, Segment **seg1, Segment **seg2, double *
 			crossscore[i][j] += maximum;
 		}
 	}
-#if 0
-	for( i=0; i<*ncut; i++ ) 
-	{
-		for( j=0; j<*ncut; j++ )
-			fprintf( stderr, "%3d ", track[i][j] );
-		fprintf( stderr, "\n" );
-	}
-#endif
 
 
 	result1[MAXSEG-1] = *ncut-1;
@@ -560,203 +434,6 @@ void blockAlign2( int *cut1, int *cut2, Segment **seg1, Segment **seg2, double *
 	}
 
 	*ncut = count;
-#if 0
-	for( i=0; i<*ncut; i++ )
-		fprintf( stderr, "i=%d, cut1 = %d, cut2 = %d\n", i, cut1[i], cut2[i] );
-#endif
 }
 
-void blockAlign3( int *cut1, int *cut2, Segment **seg1, Segment **seg2, double **ocrossscore, int *ncut )
-// memory complexity = O(n^3), time complexity = O(n^2)
-{
-	int i, j, shift, cur1, cur2, count;
-	static TLS int crossscoresize = 0;
-	static TLS int jumpposi, *jumppos;
-	static TLS double jumpscorei, *jumpscore;
-	static TLS int *result1 = NULL;
-	static TLS int *result2 = NULL;
-	static TLS int *ocut1 = NULL;
-	static TLS int *ocut2 = NULL;
-	double maximum;
-	static TLS double **crossscore = NULL;
-	static TLS int **track = NULL;
-
-	if( result1 == NULL )
-	{
-		result1 = AllocateIntVec( MAXSEG );
-		result2 = AllocateIntVec( MAXSEG );
-		ocut1 = AllocateIntVec( MAXSEG );
-		ocut2 = AllocateIntVec( MAXSEG );
-	}
-    if( crossscoresize < *ncut+2 )
-    {
-        crossscoresize = *ncut+2;
-		if( fftkeika ) fprintf( stderr, "allocating crossscore and track, size = %d\n", crossscoresize );
-		if( track ) FreeIntMtx( track );
-        if( crossscore ) FreeDoubleMtx( crossscore );
-        if( jumppos ) FreeIntVec( jumppos );
-        if( jumpscore ) FreeDoubleVec( jumpscore );
-		track = AllocateIntMtx( crossscoresize, crossscoresize );
-        crossscore = AllocateDoubleMtx( crossscoresize, crossscoresize );
-        jumppos = AllocateIntVec( crossscoresize );
-        jumpscore = AllocateDoubleVec( crossscoresize );
-    }
-
-#if 0
-	for( i=0; i<*ncut-2; i++ )
-		fprintf( stderr, "%d.start = %d, score = %f\n", i, seg1[i]->start, seg1[i]->score );
-
-	for( i=0; i<*ncut; i++ )
-		fprintf( stderr, "i=%d, cut1 = %d, cut2 = %d\n", i, cut1[i], cut2[i] );
-	for( i=0; i<*ncut; i++ ) 
-	{
-		for( j=0; j<*ncut; j++ )
-			fprintf( stderr, "%#4.0f ", ocrossscore[i][j] );
-		fprintf( stderr, "\n" );
-	}
-#endif
-
-	for( i=0; i<*ncut; i++ ) for( j=0; j<*ncut; j++ )  /* mudadanaa */
-		crossscore[i][j] = ocrossscore[i][j];
-	for( i=0; i<*ncut; i++ ) 
-	{
-		ocut1[i] = cut1[i];
-		ocut2[i] = cut2[i];
-	}
-	for( j=0; j<*ncut; j++ )
-	{
-		jumpscore[j] = -999.999;
-		jumppos[j] = -1;
-	}
-
-	for( i=1; i<*ncut; i++ )
-	{
-
-		jumpscorei = -999.999;
-		jumpposi = -1;
-
-		for( j=1; j<*ncut; j++ )
-		{
-#if 1
-			fprintf( stderr, "in blockalign3, ### i=%d, j=%d\n", i, j );
-#endif
-
-
-#if 0
-			for( k=0; k<j-2; k++ )
-			{
-/*
-				fprintf( stderr, "k=%d, i=%d\n", k, i );
-*/
-				if( k && k<*ncut-1 && j<*ncut-1 && !permit( seg1[k-1], seg1[j-1] ) ) continue;
-				if( crossscore[i-1][k] > maxj )
-				{
-					pointi = k;
-					maxi = crossscore[i-1][k];
-				}
-			}
-
-			pointj = 0; maxj = 0.0;
-			for( k=0; k<i-2; k++ )
-			{
-				if( k && k<*ncut-1 && i<*ncut-1 && !permit( seg2[k-1], seg2[i-1] ) ) continue;
-				if( crossscore[k][j-1] > maxj )
-				{
-					pointj = k;
-					maxj = crossscore[k][j-1];
-				}
-			}	
-
-
-			maxi += penalty;
-			maxj += penalty;
-#endif
-			maximum = crossscore[i-1][j-1];
-			track[i][j] = 0;
-
-			if( maximum < jumpscorei && permit( seg1[jumpposi], seg1[i] ) )
-			{
-				maximum = jumpscorei;
-				track[i][j] = j - jumpposi;
-			}
-
-			if( maximum < jumpscore[j] && permit( seg2[jumppos[j]], seg2[j] ) )
-			{
-				maximum = jumpscore[j];
-				track[i][j] = jumpscore[j] - i;
-			}
-
-			crossscore[i][j] += maximum;
-
-			if( jumpscorei < crossscore[i-1][j] )
-			{
-				jumpscorei = crossscore[i-1][j];
-				jumpposi = j;
-			}
-
-			if( jumpscore[j] < crossscore[i][j-1] )
-			{
-				jumpscore[j] = crossscore[i][j-1];
-				jumppos[j] = i;
-			}
-		}
-	}
-#if 0
-	for( i=0; i<*ncut; i++ ) 
-	{
-		for( j=0; j<*ncut; j++ )
-			fprintf( stderr, "%3d ", track[i][j] );
-		fprintf( stderr, "\n" );
-	}
-#endif
-
-
-	result1[MAXSEG-1] = *ncut-1;
-	result2[MAXSEG-1] = *ncut-1;
-
-	for( i=MAXSEG-1; i>=1; i-- )
-	{
-		cur1 = result1[i];
-		cur2 = result2[i];
-		if( cur1 == 0 || cur2 == 0 ) break;
-		shift = track[cur1][cur2];
-		if( shift == 0 )
-		{
-			result1[i-1] = cur1 - 1;
-			result2[i-1] = cur2 - 1;
-			continue;
-		}
-		else if( shift > 0 )
-		{
-			result1[i-1] = cur1 - 1;
-			result2[i-1] = cur2 - shift;
-		}
-		else if( shift < 0 )
-		{
-			result1[i-1] = cur1 + shift;
-			result2[i-1] = cur2 - 1;
-		}
-	}
-
-	count = 0;
-	for( j=i; j<MAXSEG; j++ )
-	{
-		if( ocrossscore[result1[j]][result2[j]] == 0.0 ) continue;
-
-		if( result1[j] == result1[j-1] || result2[j] == result2[j-1] )
-			if( ocrossscore[result1[j]][result2[j]] > ocrossscore[result1[j-1]][result2[j-1]] )
-				count--;
-				
-		cut1[count] = ocut1[result1[j]];
-		cut2[count] = ocut2[result2[j]];
-
-		count++;
-	}
-
-	*ncut = count;
-#if 0
-	for( i=0; i<*ncut; i++ )
-		fprintf( stderr, "i=%d, cut1 = %d, cut2 = %d\n", i, cut1[i], cut2[i] );
-#endif
-}
 

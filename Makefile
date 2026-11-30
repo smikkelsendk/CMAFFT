@@ -8,7 +8,7 @@ CFLAGS  ?= -O3
 # Upstream-derived files are built without extra warnings until they are
 # refactored; new modules are built with -Wall -Wextra.
 LEGACY  = $(filter-out src/cli.c src/seqio.c,$(SRC))
-MYCFLAGS = -std=c99 -ffp-contract=off -Denablemultithread $(CFLAGS)
+MYCFLAGS = -std=c99 -ffp-contract=off $(CFLAGS)
 NEWFLAGS = -std=gnu99 -ffp-contract=off -Wall -Wextra $(CFLAGS)
 LDLIBS  = -lm -lpthread
 

@@ -22,49 +22,12 @@ double imp_match_out_sc( int i1, int j1 )
 	return( impmtx[i1][j1] );
 }
 
-#if 0
-static void imp_match_out_vead_gapmap( double *imp, int i1, int lgth2, int *gapmap2 )
-{
-#if FASTMATCHCALC
-	double *pt = impmtx[i1];
-	int *gapmappt = gapmap2;
-	while( lgth2-- )
-		*imp++ += pt[*gapmappt++];
-#else
-	int j;
-	double *pt = impmtx[i1];
-	for( j=0; j<lgth2; j++ )
-		*imp++ += pt[gapmap2[j]];
-#endif
-}
-
-
-static void imp_match_out_vead_tate_gapmap( double *imp, int j1, int lgth1, int *gapmap1 )
-{
-#if FASTMATCHCALC
-	int *gapmappt = gapmap1;
-	while( lgth1-- )
-		*imp++ += impmtx[*gapmappt++][j1];
-#else
-	int i;
-	for( i=0; i<lgth1; i++ )
-		*imp++ += impmtx[gapmap1[i]][j1];
-#endif
-}
-#endif
 
 static void imp_match_out_vead( double *imp, int i1, int lgth2 )
 {
-#if FASTMATCHCALC 
 	double *pt = impmtx[i1];
 	while( lgth2-- )
 		*imp++ += *pt++;
-#else
-	int j;
-	double *pt = impmtx[i1];
-	for( j=0; j<lgth2; j++ )
-		*imp++ += pt[j];
-#endif
 }
 static void imp_match_out_vead_tate( double *imp, int j1, int lgth1 )
 {
@@ -73,10 +36,6 @@ static void imp_match_out_vead_tate( double *imp, int j1, int lgth1 )
 		*imp++ += impmtx[i][j1];
 }
 
-void imp_rna( int nseq1, int nseq2, char **seq1, char **seq2, double *eff1, double *eff2, RNApair ***grouprna1, RNApair ***grouprna2, int *gapmap1, int *gapmap2, RNApair *pair )
-{
-	foldrna( nseq1, nseq2, seq1, seq2, eff1, eff2, grouprna1, grouprna2, impmtx, gapmap1, gapmap2, pair );
-}
 
 void imp_match_init_strict( double *imp, int clus1, int clus2, int lgth1, int lgth2, char **seq1, char **seq2, double *eff1, double *eff2, double *eff1_kozo, double *eff2_kozo, LocalHom ***localhom, char *swaplist, int forscore, int *orinum1, int *orinum2, int *uselh, int *seedinlh1, int *seedinlh2, int nodeid, int nfiles )
 {
@@ -156,45 +115,6 @@ static void match_calc_del( int **which, double ***matrices, double *match, int 
 }
 
 
-#if SLOW
-static void match_calc_slow( int **which, double ***matrices, double *match, int n1, char **seq1, double *eff1, int n2, char **seq2, double *eff2, int i1, int lgth2, double **doublework, int **intwork, int initialize, int flip ) 
-{
-// osoi!
-	int i, j, k;
-	int c1, c2;
-	int mid;
-//	fprintf( stderr, "\nmatch_calc_dynamicmtx... %d", i1 );
-//	fprintf( stderr, "\nseq1[0]=%s\n", seq1[0] );
-//	fprintf( stderr, "\nseq2[0]=%s\n", seq2[0] );
-//	for( i=0; i<n1; i++ ) for( j=0; j<n2; j++ )
-//	{
-//		if( flip ) reporterr( "in match_calc_slow, which[%d][%d] = %d\n", j, i, which[j][i] );
-//		else       reporterr( "in match_calc_slow, which[%d][%d] = %d\n", i, j, which[i][j] );
-//	}
-	for( k=0; k<lgth2; k++ )
-	{
-		match[k] = 0.0;
-		for( i=0; i<n1; i++ ) for( j=0; j<n2; j++ )
-		{
-			if( flip ) mid = which[j][i];
-			else       mid = which[i][j];
-//			if( k==0 ) fprintf( stderr, "pairoffset[%d][%d] = %f\n", i, j, po );
-			c1 = amino_n[(unsigned int)seq1[i][i1]];
-			c2 = amino_n[(unsigned int)seq2[j][k]];
-			if( seq1[i][i1] == '-' || seq2[j][k] == '-' ) continue;
-			if( c1 < 0 || c2 < 0 ) continue;
-//			fprintf( stderr, "c1=%d, c2=%d\n", c1, c2 );
-			if( flip ) 
-				match[k] += matrices[mid][c1][c2] * eff1[i] * eff2[j];
-			else
-				match[k] += matrices[mid][c1][c2] * eff1[i] * eff2[j];
-//			fprintf( stderr, "match[k] = %f (which=%d)\n", match[k], mid );
-		}
-	}
-//	fprintf( stderr, "done\n" );
-	return;
-}
-#endif
 
 static void fillzero( double *s, int l )
 {
@@ -203,7 +123,6 @@ static void fillzero( double *s, int l )
 
 static void match_calc_add( double **scoreingmtx, double *match, double **cpmx1, double **cpmx2, int i1, int lgth2, double **doublework, int **intwork, int initialize )
 {
-#if FASTMATCHCALC
 //	fprintf( stderr, "\nmatch_calc... %d", i1 );
 	int j, l;
 //	double scarr[26];
@@ -256,52 +175,9 @@ static void match_calc_add( double **scoreingmtx, double *match, double **cpmx1,
 	}
 	free( scarr );
 //	fprintf( stderr, "done\n" );
-#else
-	int j, k, l;
-//	double scarr[26];
-	double **cpmxpd = doublework;
-	int **cpmxpdn = intwork;
-	double *scarr;
-	scarr = calloc( nalphabets, sizeof( double ) );
-// simple
-	if( initialize )
-	{
-		int count = 0;
-		for( j=0; j<lgth2; j++ )
-		{
-			count = 0;
-			for( l=0; l<nalphabets; l++ )
-			{
-				if( cpmx2[l][j] )
-				{
-					cpmxpd[count][j] = cpmx2[l][j];
-					cpmxpdn[count][j] = l;
-					count++;
-				}
-			}
-			cpmxpdn[count][j] = -1;
-		}
-	}
-	for( l=0; l<nalphabets; l++ )
-	{
-		scarr[l] = 0.0;
-		for( k=0; k<nalphabets; k++ )
-//			scarr[l] += n_dis[k][l] * cpmx1[k][i1];
-//			scarr[l] += n_dis_consweight_multi[k][l] * cpmx1[k][i1];
-			scarr[l] += scoreingmtx[k][l] * cpmx1[k][i1];
-	}
-	for( j=0; j<lgth2; j++ )
-	{
-		match[j] = 0.0;
-		for( k=0; cpmxpdn[k][j]>-1; k++ )
-			match[j] += scarr[cpmxpdn[k][j]] * cpmxpd[k][j];
-	} 
-	free( scarr );
-#endif
 }
 static void match_calc( double **n_dynamicmtx, double *match, double **cpmx1, double **cpmx2, int i1, int lgth2, double **doublework, int **intwork, int initialize )
 {
-#if FASTMATCHCALC
 //	fprintf( stderr, "\nmatch_calc... %d", i1 );
 	int j, l;
 //	double scarr[26];
@@ -354,48 +230,6 @@ static void match_calc( double **n_dynamicmtx, double *match, double **cpmx1, do
 	}
 	free( scarr );
 //	fprintf( stderr, "done\n" );
-#else
-	int j, k, l;
-//	double scarr[26];
-	double **cpmxpd = doublework;
-	int **cpmxpdn = intwork;
-	double *scarr;
-	scarr = calloc( nalphabets, sizeof( double ) );
-// simple
-	if( initialize )
-	{
-		int count = 0;
-		for( j=0; j<lgth2; j++ )
-		{
-			count = 0;
-			for( l=0; l<nalphabets; l++ )
-			{
-				if( cpmx2[l][j] )
-				{
-					cpmxpd[count][j] = cpmx2[l][j];
-					cpmxpdn[count][j] = l;
-					count++;
-				}
-			}
-			cpmxpdn[count][j] = -1;
-		}
-	}
-	for( l=0; l<nalphabets; l++ )
-	{
-		scarr[l] = 0.0;
-		for( k=0; k<nalphabets; k++ )
-//			scarr[l] += n_dis[k][l] * cpmx1[k][i1];
-//			scarr[l] += n_dis_consweight_multi[k][l] * cpmx1[k][i1];
-			scarr[l] += n_dynamicmtx[k][l] * cpmx1[k][i1];
-	}
-	for( j=0; j<lgth2; j++ )
-	{
-		match[j] = 0.0;
-		for( k=0; cpmxpdn[k][j]>-1; k++ )
-			match[j] += scarr[cpmxpdn[k][j]] * cpmxpd[k][j];
-	} 
-	free( scarr );
-#endif
 }
 
 static void Atracking_localhom( double *impwmpt, double *lasthorizontalw, double *lastverticalw, 
@@ -424,12 +258,6 @@ static void Atracking_localhom( double *impwmpt, double *lasthorizontalw, double
 		gt2bk = *gt2;
 	}
 
-#if 0
-	for( i=0; i<lgth1; i++ ) 
-	{
-		fprintf( stderr, "lastverticalw[%d] = %f\n", i, lastverticalw[i] );
-	}
-#endif
  
 	if( outgap == 1 )
 		;
@@ -548,7 +376,6 @@ static void Atracking_localhom( double *impwmpt, double *lasthorizontalw, double
 	}
 
 
-#if 1 // Atracking() to onaji.  Wazukani hayai hazu.  Test mada.
 	if( strchr( gaptable1, '-' ) ) *ngap1 = 1; else *ngap1 = 0;
 	if( strchr( gaptable2, '-' ) ) *ngap2 = 1; else *ngap2 = 0;
 
@@ -583,15 +410,6 @@ static void Atracking_localhom( double *impwmpt, double *lasthorizontalw, double
 	{
 		for( j=0; j<jcyc; j++ ) gapireru( mseq2[j], seq2[j], gaptable2 );
 	}
-#else
-	if( *ngap1 || !reuseprofiles )
-		for( i=0; i<icyc; i++ ) gapireru( mseq1[i], seq1[i], gaptable1 );
-//		gapmatometeireru( icyc, mseq1, seq1, gaptable1 );
-
-	if( *ngap2 || !reuseprofiles )
-		for( j=0; j<jcyc; j++ ) gapireru( mseq2[j], seq2[j], gaptable2 );
-//		gapmatometeireru( jcyc, mseq2, seq2, gaptable2 );
-#endif
 
 	if( gt1 == NULL )
 	{
@@ -612,7 +430,6 @@ static void createcpmxresult( double **cpmxresult, int limk, double eff1, double
 
 //	reporterr( "eff1 = %f, eff2=%f\n", eff1, eff2 );
 
-#if 1 // sukoshi osoi
 	for( i=0; i<nalphabets; i++ )
 	{
 		cpmxresult[i] = calloc( limk+1, sizeof( double ) );
@@ -646,7 +463,6 @@ static void createcpmxresult( double **cpmxresult, int limk, double eff1, double
 			(*cpmx2)[i] = NULL;
 		}
 	}
-#if 1
 	if( usehist1 ) 
 	{
 		free( *cpmx1 );
@@ -657,8 +473,6 @@ static void createcpmxresult( double **cpmxresult, int limk, double eff1, double
 		free( *cpmx2 );
 		*cpmx2 = NULL;
 	}
-#endif
-#endif
 }
 
 static void creategapfreqresult( double **gapfresult, int limk, double eff1, double eff2, double *gapf1, double *gapf2, char *gaptable1, char *gaptable2 ) // allocate nomi
@@ -667,7 +481,6 @@ static void creategapfreqresult( double **gapfresult, int limk, double eff1, dou
 	int alen = strlen( gaptable1 );
 	(*gapfresult) = calloc( limk+1, sizeof( double ) );
 
-#if 1 // sukoshi osoi
 	for( j=0; j<alen+1; j++ ) (*gapfresult)[j] = 0.0;
 	for( j=0,p=0; j<alen+1; j++ ) 
 	{
@@ -691,14 +504,6 @@ static void creategapfreqresult( double **gapfresult, int limk, double eff1, dou
 //	free( gapf2 );
 //	gapf1 = NULL;
 
-#if 0
-	reporterr( "gaptable1=%s\n", gaptable1 );
-	reporterr( "gaptable2=%s\n", gaptable2 );
-	reporterr( "result (gapfreq) = " );
-	for( j=0; j<alen+1; j++ ) reporterr( "%4.2f ", (*gapfresult)[j] );
-	reporterr( "\n" );
-#endif
-#endif
 }
 
 static void createogresult( double **gapfresult, int limk, double eff1, double eff2, double *ori1, double *ori2, double *gf1, double *gf2, char *gaptable1, char *gaptable2 ) // allocate nomi
@@ -707,7 +512,6 @@ static void createogresult( double **gapfresult, int limk, double eff1, double e
 	int alen = strlen( gaptable1 );
 
 	*gapfresult = calloc( limk+1, sizeof( double ) );
-#if 1 // sukoshi osoi
 	for( j=0; j<alen; j++ ) (*gapfresult)[j] = 0.0;
 	for( j=0,p=0; j<alen; j++ ) 
 	{
@@ -764,12 +568,6 @@ static void createogresult( double **gapfresult, int limk, double eff1, double e
 //	ori1 = NULL;
 //	free( ori2 );
 //	ori2 = NULL;
-#if 0
-	reporterr( "createogresult (o) = " );
-	for( j=0; j<alen+1; j++ ) reporterr( "%4.2f ", (*gapfresult)[j] );
-	reporterr( "\n" );
-#endif
-#endif
 }
 
 static void createfgresult( double **gapfresult, int limk, double eff1, double eff2, double *ori1, double *ori2, double *gf1, double *gf2, char *gaptable1, char *gaptable2 ) // allocate nomi
@@ -827,11 +625,6 @@ static void createfgresult( double **gapfresult, int limk, double eff1, double e
 //	ori1 = NULL;
 //	free( ori2 );
 //	ori2 = NULL;
-#if 0
-	reporterr( "createogresult (f) = " );
-	for( j=0; j<alen+1; j++ ) reporterr( "%4.2f ", (*gapfresult)[j] );
-	reporterr( "\n" );
-#endif
 }
 
 static double Atracking( double *lasthorizontalw, double *lastverticalw, 
@@ -842,18 +635,7 @@ static double Atracking( double *lasthorizontalw, double *lastverticalw,
 						int tailgp,
 						int *warpis, int *warpjs, int warpbase,
 						int *ngap1, int *ngap2, int reuseprofiles,
-#if 0
-						double *eff1, double *eff2,
-						double ***cpmxresult, 
-						double **cpmx1, double **cpmx2, 
-						double *gapfreq1, double *gapfreq2, 
-						double *ogcp1o, double *ogcp2o, 
-						double *fgcp1o, double *fgcp2o, 
-						double orieff1, double orieff2,
-						int usehist1, int usehist2 
-#else
 						char **gt1, char **gt2
-#endif
 						)
 {
 	int i, j, l, iin, jin, ifi, jfi, lgth1, lgth2, k, limk;
@@ -881,18 +663,11 @@ static double Atracking( double *lasthorizontalw, double *lastverticalw,
 //	*gaptable1 = 0;
 //	*gaptable2 = 0;
 
-#if 0
-	for( i=0; i<lgth1; i++ ) 
-	{
-		fprintf( stderr, "lastverticalw[%d] = %f\n", i, lastverticalw[i] );
-	}
-#endif
  
 	if( tailgp == 1 )
 		;
 	else
 	{
-#if 1
 //		double fpenalty = (double)penalty;
 //		double fpenalty_ex = (double)penalty_ex;
 		double g;
@@ -923,27 +698,6 @@ static double Atracking( double *lasthorizontalw, double *lastverticalw,
 			iin = lgth1-1; jin = lgth2-1;
 			ijp[lgth1][lgth2] = 0;
 		}
-#else
-		wm = lastverticalw[0];
-		for( i=0; i<lgth1; i++ )
-		{
-			if( lastverticalw[i] >= wm )
-			{
-				wm = lastverticalw[i];
-				iin = i; jin = lgth2-1;
-				ijp[lgth1][lgth2] = +( lgth1 - i );
-			}
-		}
-		for( j=0; j<lgth2; j++ )
-		{
-			if( lasthorizontalw[j] >= wm )
-			{
-				wm = lasthorizontalw[j];
-				iin = lgth1-1; jin = j;
-				ijp[lgth1][lgth2] = -( lgth2 - j );
-			}
-		}
-#endif
 	}
 
     for( i=0; i<lgth1+1; i++ ) 
@@ -1028,7 +782,6 @@ static double Atracking( double *lasthorizontalw, double *lastverticalw,
 //	reporterr( "gaptable2=%s\n", gaptable2 );
 	if( strchr( gaptable1, '-' ) ) *ngap1 = 1; else *ngap1 = 0;
 	if( strchr( gaptable2, '-' ) ) *ngap2 = 1; else *ngap2 = 0;
-#if 1
 	if( *ngap1 == 0 && reuseprofiles )
 		;
 	else if( *ngap1 == 0 )
@@ -1060,13 +813,6 @@ static double Atracking( double *lasthorizontalw, double *lastverticalw,
 	{
 		for( j=0; j<jcyc; j++ ) gapireru( mseq2[j], seq2[j], gaptable2 );
 	}
-#else
-	if( *ngap1 || !reuseprofiles )
-		for( i=0; i<icyc; i++ ) gapireru( mseq1[i], seq1[i], gaptable1 );
-
-	if( *ngap2 || !reuseprofiles )
-		for( j=0; j<jcyc; j++ ) gapireru( mseq2[j], seq2[j], gaptable2 );
-#endif
 
 
 	if( gt1 == NULL )
@@ -1103,15 +849,11 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 	double g;
 	double *currentw, *previousw;
 //	double fpenalty = (double)penalty;
-#if USE_PENALTY_EX
 	double fpenalty_ex = (double)penalty_ex_l;
-#endif
-#if 1
 	double *wtmp;
 	int *ijppt;
 	double *mjpt, *prept, *curpt;
 	int *mpjpt;
-#endif
 	static TLS double mi, *m;
 	static TLS int **ijp;
 	static TLS int mpi, *mp;
@@ -1219,12 +961,6 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 
 	lgth1 = strlen( seq1[0] );
 	lgth2 = strlen( seq2[0] );
-#if 0
-	if( lgth1 == 0 || lgth2 == 0 )
-	{
-		fprintf( stderr, "WARNING (Aalignmm): lgth1=%d, lgth2=%d\n", lgth1, lgth2 );
-	}
-#endif
 	if( lgth1 == 0 && lgth2 == 0 )
 		return( 0.0 );
 
@@ -1282,15 +1018,6 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 	}
 
 
-#if 0
-	fprintf( stderr, "####  eff in SA+++align\n" );
-	fprintf( stderr, "####  seq1[0] = %s\n", seq1[0] );
-	fprintf( stderr, "####  strlen( seq1[0] ) = %d\n", strlen( seq1[0] ) );
-	for( i=0; i<icyc; i++ ) fprintf( stderr, "eff1[%d] = %f\n", i, eff1[i] );
-	fprintf( stderr, "####  seq2[0] = %s\n", seq2[0] );
-	fprintf( stderr, "####  strlen( seq2[0] ) = %d\n", strlen( seq2[0] ) );
-	for( i=0; i<jcyc; i++ ) fprintf( stderr, "eff2[%d] = %f\n", i, eff2[i] );
-#endif
 
 	mseq1 = AllocateCharMtx( icyc, 0 );
 	mseq2 = AllocateCharMtx( jcyc, 0 );
@@ -1336,9 +1063,6 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 		ll1 = MAX( (int)(1.3*lgth1), orlgth1 ) + 100;
 		ll2 = MAX( (int)(1.3*lgth2), orlgth2 ) + 100;
 
-#if DEBUG
-		fprintf( stderr, "\ntrying to allocate (%d+%d)xn matrices ... ", ll1, ll2 );
-#endif
 
 		w1 = AllocateFloatVec( ll2+2 );
 		w2 = AllocateFloatVec( ll2+2 );
@@ -1368,17 +1092,9 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 		gapfreq1 = AllocateFloatVec( ll1+2 );
 		gapfreq2 = AllocateFloatVec( ll2+2 );
 
-#if FASTMATCHCALC
 		doublework = AllocateFloatMtx( MAX( ll1, ll2 )+2, nalphabets ); 
 		intwork = AllocateIntMtx( MAX( ll1, ll2 )+2, nalphabets+1 ); 
-#else
-		doublework = AllocateFloatMtx( nalphabets, MAX( ll1, ll2 )+2 ); 
-		intwork = AllocateIntMtx( nalphabets, MAX( ll1, ll2 )+2 ); 
-#endif
 
-#if DEBUG
-		fprintf( stderr, "succeeded\n" );
-#endif
 
 		orlgth1 = ll1 - 100;
 		orlgth2 = ll2 - 100;
@@ -1409,40 +1125,16 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 		ll1 = MAX( orlgth1, commonAlloc1 );
 		ll2 = MAX( orlgth2, commonAlloc2 );
 
-#if DEBUG
-		fprintf( stderr, "\n\ntrying to allocate %dx%d matrices ... ", ll1+1, ll2+1 );
-#endif
 
 		commonIP = AllocateIntMtx( ll1+10, ll2+10 );
 
-#if DEBUG
-		fprintf( stderr, "succeeded\n\n" );
-#endif
 
 		commonAlloc1 = ll1;
 		commonAlloc2 = ll2;
 	}
 	ijp = commonIP;
 
-#if 0
-	{
-		double t = 0.0;
-		for( i=0; i<icyc; i++ )
-			t += eff1[i];
-	fprintf( stderr, "## totaleff = %f\n", t );
-	}
-#endif
 
-#if 0
-	reporterr( "calledbyfulltreebase=%d\n", calledbyfulltreebase );
-	reporterr( "previouscall=%d\n", previouscall );
-	reporterr( "firstmem=%d\n", firstmem );
-	reporterr( "previousfirstmem=%d\n", previousfirstmem );
-	reporterr( "lgth1=%d\n", lgth1 );
-	reporterr( "previousfirstlen=%d\n", previousfirstlen );
-	reporterr( "icyc=%d\n", icyc );
-	reporterr( "previousicyc=%d\n", previousicyc );
-#endif
 //	if( calledbyfulltreebase && previouscall && firstmem >= 0 && firstmem == previousfirstmem && lgth1 == previousfirstlen && nthread == 0 && icyc == previousicyc+1 ) // mouhitotsu jouken ga iru. firstmem >= 0 && firstmem == previousfirstmem && calledbytreebase && prevcalledbytreebase
 	if( calledbyfulltreebase == 1 && previouscall && firstmem >= 0 && firstmem == previousfirstmem && lgth1 == previousfirstlen && nthread == 0 && icyc == previousicyc+1 ) // mouhitotsu jouken ga iru. firstmem >= 0 && firstmem == previousfirstmem && calledbytreebase && prevcalledbytreebase
 		reuseprofiles = 1;
@@ -1450,15 +1142,6 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 		reuseprofiles = 0;
 // Atracking de gapireru() wo skip surutameni reuseprofile flag wo tsukau.
 
-#if 0
-	reporterr( "nthread=%d\n", nthread );
-	reporterr( "reuseprofiles=%d\n", reuseprofiles );
-	reporterr( "calledbyfulltreebase=%d\n", calledbyfulltreebase );
-	reporterr( "previouscall=%d\n", previouscall );
-	reporterr( "firstmem=%d, prefiousfirstmem=%d\n", firstmem, previousfirstmem );
-	reporterr( "lgth1=%d, previousfirstlen=%d\n", lgth1, previousfirstlen );
-	if( reuseprofiles ) exit(1 );
-#endif
 
 	if( n_dis[0][amino_n['-']] != 0 )
 	{
@@ -1611,70 +1294,9 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 	}
 
 
-#if 0
-	reporterr( "\n" );
-	reporterr( "seq1 = \n" );
-	for( i=0; i<icyc; i++ )
-		reporterr( "%s\n", seq1[i] );
-
-	reporterr( "seq2 = \n" );
-	for( i=0; i<jcyc; i++ )
-		reporterr( "%s\n", seq2[i] );
-
-	reporterr( "\n    " );
-	for( j=0; j<nalphabets; j++ ) 
-		reporterr( "%4c ", amino[j] );
-	reporterr( "\ncpmx1pt = \n" );
-	for( i=0; i<lgth1; i++ ) 
-	{
-		reporterr( "%3d ", i );
-		for( j=0; j<nalphabets; j++ ) 
-			reporterr( "%4.2f ", (*cpmx1pt)[j][i] );
-		reporterr( "\n" );
-	}
-#endif
-
-#if 0
-	reporterr( "\n    " );
-	for( j=0; j<nalphabets; j++ ) 
-		reporterr( "%4c ", amino[j] );
-	reporterr( "\ncpmx2pt = \n" );
-	for( i=0; i<lgth2; i++ ) 
-	{
-		reporterr( "%3d ", i );
-		for( j=0; j<nalphabets; j++ ) 
-			reporterr( "%4.2f ", (*cpmx2pt)[j][i] );
-		reporterr( "\n" );
-	}
-	reporterr( "\ngapfreq1 = " );
-	for( i=0; i<lgth1+1; i++ ) reporterr( "%4.2f ", gapfreq1pt[i] );
-	reporterr( "\ngapfreq2 = " );
-	for( i=0; i<lgth2+1; i++ ) reporterr( "%4.2f ", gapfreq2pt[i] );
-	reporterr( "\n" );
-
-	reporterr( "\nogcp1opt = " );
-	for( i=0; i<lgth1+0; i++ ) reporterr( "%4.2f ", ogcp1opt[i] );
-	reporterr( "\nfgcp1opt = " );
-	for( i=0; i<lgth1+0; i++ ) reporterr( "%4.2f ", fgcp1opt[i] );
-	reporterr( "\n" );
-
-	reporterr( "\nogcp2opt = " );
-	for( i=0; i<lgth2+0; i++ ) reporterr( "%4.2f ", ogcp2opt[i] );
-	reporterr( "\nfgcp2opt = " );
-	for( i=0; i<lgth2+0; i++ ) reporterr( "%4.2f ", fgcp2opt[i] );
-	reporterr( "\n" );
-#endif
 
 
-#if 0
-	fprintf( stderr, "\ngapfreq1[] =" );
-	for( i=0; i<lgth1; i++ ) fprintf( stderr, "%5.2f ", gapfreq1[i] );
-	fprintf( stderr, "\n" );
 
-	fprintf( stderr, "\ngapfreq2[] =" );
-	for( i=0; i<lgth2; i++ ) fprintf( stderr, "%5.2f ", gapfreq2[i] );
-	fprintf( stderr, "\n" );
-#endif
 	
 
 	for( i=0; i<lgth1; i++ ) 
@@ -1688,10 +1310,6 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 		ogcp2[i] = 0.5 * ( 1.0 - ogcp2opt[i] ) * fpenalty * ( gapfreq2pt[i] );
 		fgcp2[i] = 0.5 * ( 1.0 - fgcp2opt[i] ) * fpenalty * ( gapfreq2pt[i] );
 	}
-#if 0
-	for( i=0; i<lgth1; i++ ) 
-		fprintf( stderr, "ogcp1[%d]=%f\n", i, ogcp1[i] );
-#endif
 
 	currentw = w1;
 	previousw = w2;
@@ -1703,30 +1321,21 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 	match_calc( n_dynamicmtx, currentw, *cpmx1pt, *cpmx2pt, 0, lgth2, doublework, intwork, 1 );
 	if( constraint )
 		imp_match_out_vead( currentw, 0, lgth2 ); // 060306
-#if 0 // -> tbfast.c // impossible
-	if( localhom )
-		imp_match_calc( n_dynamicmtx, currentw, icyc, jcyc, lgth1, lgth2, seq1, seq2, eff1, eff2, localhom, 1, 0 );
-
-#endif
 	if( headgp == 1 )
 	{
 		for( i=1; i<lgth1+1; i++ )
 		{
 //			initverticalw[i] += ( ogcp1[0] + fgcp1[i-1] ) ;
 			initverticalw[i] += ( ogcp1[0] * headgapfreq2 + fgcp1[i-1] * gapfreq2pt[0] ) ;
-#if USE_PENALTY_EX // 2018/Apr/23
 			initverticalw[i] += fpenalty_ex * i;
 //			reporterr( "added _ex\n" );
-#endif
 		}
 		for( j=1; j<lgth2+1; j++ )
 		{
 //			currentw[j] += ( ogcp2[0] + fgcp2[j-1] ) ;
 			currentw[j] += ( ogcp2[0] * headgapfreq1 + fgcp2[j-1] * gapfreq1pt[0] ) ;
-#if USE_PENALTY_EX // 2018/Apr/23
 			currentw[j] += fpenalty_ex * j;
 //			reporterr( "added _ex\n" );
-#endif
 		}
 	}
 	else
@@ -1734,44 +1343,20 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 		for( i=1; i<lgth1+1; i++ )
 		{
 			initverticalw[i] += fpenalty * TERMGAPFAC; // motto tanjun de yoi?
-#if USE_PENALTY_EX // 2018/Apr/22
 			initverticalw[i] += fpenalty_ex * i * TERMGAPFAC_EX;
 //			reporterr( "added _ex\n" );
-#endif
 		}
 		for( j=1; j<lgth2+1; j++ )
 		{
 			currentw[j] += fpenalty * TERMGAPFAC; // motto tanjun de yoi?
-#if USE_PENALTY_EX // 2018/Apr/22
 			currentw[j] += fpenalty_ex * j * TERMGAPFAC_EX;
 //			reporterr( "added _ex\n" );
-#endif
 		}
 	}
 
 
-#if OUTGAP0TRY
-	else
-	{
-		fprintf( stderr, "offset = %d\n", offset );
-		for( j=1; j<lgth2+1; j++ )
-			currentw[j] -= offset * j / 2.0;
-		for( i=1; i<lgth1+1; i++ )
-			initverticalw[i] -= offset * i / 2.0;
-	}
-#endif
 
 
-#if 0
-	fprintf( stderr, "\n   " );
-	for( j=0; j<lgth2+1; j++ ) fprintf( stderr, "    %c ", seq2[0][j] );
-	fprintf( stderr, "\n%c ", seq1[0][0]  );
-	for( j=0; j<lgth2+1; j++ )
-	{
-		fprintf( stderr, "%5.0f ", currentw[j] );
-	}
-	fprintf( stderr, "\n"  );
-#endif
 
 
 	for( j=1; j<lgth2+1; ++j ) 
@@ -1787,41 +1372,10 @@ double A__align( double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **
 	if( tailgp ) lasti = lgth1+1; else lasti = lgth1;
 	lastj = lgth2+1;
 
-#if XXXXXXX
-fprintf( stderr, "currentw = \n" );
-for( i=0; i<lgth1+1; i++ )
-{
-	fprintf( stderr, "%5.2f ", currentw[i] );
-}
-fprintf( stderr, "\n" );
-fprintf( stderr, "initverticalw = \n" );
-for( i=0; i<lgth2+1; i++ )
-{
-	fprintf( stderr, "%5.2f ", initverticalw[i] );
-}
-fprintf( stderr, "\n" );
-fprintf( stderr, "fcgp\n" );
-for( i=0; i<lgth1; i++ ) 
-	fprintf( stderr, "fgcp1[%d]=%f\n", i, ogcp1[i] );
-for( i=0; i<lgth2; i++ ) 
-	fprintf( stderr, "fgcp2[%d]=%f\n", i, ogcp2[i] );
-#endif
 
 	for( i=1; i<lasti; i++ )
 	{
 
-#ifdef enablemultithread
-//		fprintf( stderr, "chudan = %d, %d\n", *chudanpt, chudanref );
-		if( chudanpt && *chudanpt != chudanref ) 
-		{
-//			fprintf( stderr, "\n\n## CHUUDAN!!! S\n" );
-			*chudanres = 1;
-			free( mseq1 ); // 2021/Sep
-			free( mseq2 ); // 2021/Sep
-			FreeCharMtx( mseq ); // 2021/Sep
-			return( -1.0 );
-		}
-#endif
 		wtmp = previousw; 
 		previousw = currentw;
 		currentw = wtmp;
@@ -1829,45 +1383,13 @@ for( i=0; i<lgth2; i++ )
 		previousw[0] = initverticalw[i-1];
 
 		match_calc( n_dynamicmtx, currentw, *cpmx1pt, *cpmx2pt, i, lgth2, doublework, intwork, 0 );
-#if XXXXXXX
-fprintf( stderr, "\n" );
-fprintf( stderr, "i=%d\n", i );
-fprintf( stderr, "currentw = \n" );
-for( j=0; j<lgth2; j++ )
-{
-	fprintf( stderr, "%5.2f ", currentw[j] );
-}
-fprintf( stderr, "\n" );
-#endif
 		if( constraint )
 		{
 //			fprintf( stderr, "Calling imp_match_calc (o) lgth = %d, i = %d\n", lgth1, i );
-#if  0
 			imp_match_out_vead( currentw, i, lgth2 );
-#else
-			imp_match_out_vead( currentw, i, lgth2 );
-#endif
 		}
-#if XXXXXXX
-fprintf( stderr, "\n" );
-fprintf( stderr, "i=%d\n", i );
-fprintf( stderr, "currentw = \n" );
-for( j=0; j<lgth2; j++ )
-{
-	fprintf( stderr, "%5.2f ", currentw[j] );
-}
-fprintf( stderr, "\n" );
-#endif
 		currentw[0] = initverticalw[i];
 
-#if 0
-		fprintf( stderr, "%c ", seq1[0][i] );
-		for( j=0; j<lgth2+1; j++ )
-		{
-			fprintf( stderr, "%5.0f ", currentw[j] );
-		}
-		fprintf( stderr, "\n"  );
-#endif
 	
 //		mi = previousw[0] + ogcp2[1]; mpi = 0;
 		mi = previousw[0] + ogcp2[1] * gapfreq1pt[i-1]; mpi=0;
@@ -1897,26 +1419,9 @@ fprintf( stderr, "\n" );
 
 		for( j=1; j<lastj; j++ )
 		{
-#ifdef xxxenablemultithread
-//			fprintf( stderr, "chudan = %d, %d\n", *chudanpt, chudanref );
-			if( chudanpt && *chudanpt != chudanref ) 
-			{
-//				fprintf( stderr, "\n\n## CHUUDAN!!! S\n" );
-				free( mseq1 ); // 2021/Sep
-				free( mseq2 ); // 2021/Sep
-				FreeCharMtx( mseq ); // 2021/Sep
-				*chudanres = 1;
-				return( -1.0 );
-			}
-#endif
 			wm = *prept;
 			*ijppt = 0;
 
-#if 0
-			fprintf( stderr, "\n i=%d, j=%d %c, %c", i, j, seq1[0][i], seq2[0][j] );
-			fprintf( stderr, "%5.0f->", wm );
-			fprintf( stderr, "%5.0f? (penal=%5.2f)", g=mi+*fgcp2pt*(1.0-gapfreq1pt[i]), *fgcp2pt*(1.0-gapfreq1pt[i]) );
-#endif
 			if( (g=mi+*fgcp2pt*gf1va) > wm )
 			{
 				wm = g;
@@ -1929,14 +1434,8 @@ fprintf( stderr, "\n" );
 				mi = g;
 				mpi = j-1;
 			}
-#if USE_PENALTY_EX
 			mi += fpenalty_ex;
-#endif
 
-#if 0 
-			fprintf( stderr, "%5.0f->", wm );
-			fprintf( stderr, "%5.0f? (penal=%5.2f)", g=*mjpt+fgcp1va*(1.0-gapfreq2pt[j]), fgcp1va*(1.0-gapfreq2pt[j]) );
-#endif
 			if( (g=*mjpt+ fgcp1va* *gf2pt) > wm )
 			{
 				wm = g;
@@ -1949,18 +1448,12 @@ fprintf( stderr, "\n" );
 				*mjpt = g;
 				*mpjpt = i-1;
 			}
-#if USE_PENALTY_EX
 			m[j] += fpenalty_ex;
-#endif
 
 
 			if( trywarp )
 			{
-#if USE_PENALTY_EX
 				if( ( g=*prevwmrecordspt++ + fpenalty_shift + fpenalty_ex * ( i - prevwarpi[j-1] + j - prevwarpj[j-1] ) ) > wm ) // naka ha osokute kamawanai
-#else
-				if( ( g=*prevwmrecordspt++ + fpenalty_shift ) > wm ) // naka ha osokute kamawanai
-#endif
 				{
 //					fprintf( stderr, "WARP!!\n" );
 					if( warpn && prevwarpi[j-1] == warpis[warpn-1] && prevwarpj[j-1] == warpjs[warpn-1] )
@@ -1979,9 +1472,6 @@ fprintf( stderr, "\n" );
 					wm = g;
 				}
 	
-#if 0
-				fprintf( stderr, "%5.0f ", wm );
-#endif
 				curm = *curpt + wm;
 	
 				if( *wmrecords1pt > *wmrecordspt )
@@ -2034,15 +1524,6 @@ fprintf( stderr, "\n" );
 		free( prevwarpj );
 	}
 
-#if OUTGAP0TRY
-	if( !outgap )
-	{
-		for( j=1; j<lgth2+1; j++ )
-			currentw[j] -= offset * ( lgth2 - j ) / 2.0;
-		for( i=1; i<lgth1+1; i++ )
-			lastverticalw[i] -= offset * ( lgth1 - i  / 2.0);
-	}
-#endif
 		
 	/*
 	fprintf( stderr, "\n" );
@@ -2070,7 +1551,6 @@ fprintf( stderr, "\n" );
 
 //	reporterr( "wm = %f\n", wm );
 
-#if 1
 	if( cpmxresult )
 	{
 		if( icyc + jcyc > 20 )
@@ -2081,7 +1561,6 @@ fprintf( stderr, "\n" );
 			limk = (int)(( (limk+1000) / 1000 ) * 1000); // kiriage
 			//reporterr( "limk=%d\n", limk );
 
-#if 1 // marume gosa wo teigenn suru tame
 			double totaleff1 = 0.0;
 			double totaleff2 = 0.0;
 			for( i=0; i<icyc; i++ ) totaleff1 += eff1[i];
@@ -2095,22 +1574,6 @@ fprintf( stderr, "\n" );
 			}
 			totaleff1 = totaleff1 * orieff1 / (orieff1 + orieff2);
 			totaleff2 = totaleff2 * orieff2 / (orieff1 + orieff2);
-#else
-
-//			reporterr( "totaleff1 (rescaled    ) = %20.10f\n", totaleff1 );
-//			reporterr( "totaleff2 (rescaled    ) = %20.10f\n", totaleff2 );
-//			double bk1 = totaleff1;
-//			double bk2 = totaleff2;
-
-			double totaleff1 = orieff1 / (orieff1 + orieff2);
-			double totaleff2 = orieff2 / (orieff1 + orieff2);
-
-//			reporterr( "totaleff1 (not rescaled) = %20.10f\n", totaleff1 );
-//			reporterr( "totaleff2 (not rescaled) = %20.10f\n", totaleff2 );
-
-//			reporterr( "ratio1 = %30.25f\n", totaleff1/bk1 );
-//			reporterr( "ratio2 = %30.25f\n", totaleff2/bk2 );
-#endif
 	
 			*cpmxresult = AllocateDoubleMtx( nalphabets+3, 0 ); // gapcount, opg, fng no bun
 			createcpmxresult( *cpmxresult, limk, totaleff1, totaleff2, cpmx1pt, cpmx2pt, gt1, gt2, (cpmx1!=*cpmx1pt), (cpmx2!=*cpmx2pt) ); // naka de free
@@ -2125,46 +1588,13 @@ fprintf( stderr, "\n" );
 
 			if( cpmx1!=*cpmx1pt ) free( gapfreq1pt );
 			if( cpmx2!=*cpmx2pt ) free( gapfreq2pt );
-#if 0
-			reporterr( "\n" );
-			for( j=0; j<nalphabets; j++ ) 
-				reporterr( "%4c ", amino[j] );
-			reporterr( "\ncpmxresult = \n" );
-			for( i=0; i<strlen( gt1 ); i++ ) 
-			{
-				for( j=0; j<nalphabets; j++ ) 
-					reporterr( "%4.2f ", (*cpmxresult)[j][i] );
-				reporterr( "\n" );
-			}
-#endif
 		}
 		else
 			*cpmxresult = NULL;
 	}
-#endif
 
 	free( gt1bk );
 	free( gt2bk );
-#if 0 // 2021/Jun/24
-	if( *cpmx1pt != cpmx1 ) 
-	{
-		if( cpmxchild0 && *cpmxchild0 )
-		{
-			reporterr( "freeing *cpmxchild0\n" );
-			FreeDoubleMtx( *cpmxchild0 );
-			*cpmxchild0 = NULL;
-		}
-	}
-	if( *cpmx2pt != cpmx2 ) 
-	{
-		if( cpmxchild1 && *cpmxchild1 )
-		{
-			reporterr( "freeing *cpmxchild1\n" );
-			FreeDoubleMtx( *cpmxchild1 );
-			*cpmxchild1 = NULL;
-		}
-	}
-#endif
 
 //	reporterr( "reuseprofiles after Atracking = %d\n", reuseprofiles );
 
@@ -2188,13 +1618,6 @@ fprintf( stderr, "\n" );
 
 
 
-#if 0
-	fprintf( stderr, "\n" );
-	for( i=0; i<icyc; i++ ) fprintf( stderr, "%s\n", mseq1[i] );
-	fprintf( stderr, "#####\n" );
-	for( j=0; j<jcyc; j++ ) fprintf( stderr, "%s\n", mseq2[j] );
-//exit( 1 );
-#endif
 
 //	fprintf( stdout, "firstmem=%d, icyc=%d, jcyc=%d, wm = %f\n", firstmem, icyc, jcyc, wm );
 
@@ -2212,12 +1635,6 @@ fprintf( stderr, "\n" );
 	return( wm );
 }
 
-double A__align_gapmap( char **seq1, char **seq2, double *eff1, double *eff2, int icyc, int jcyc, int alloclen, int constraint, double *impmatch, int *gapmap1, int *gapmap2 )
-/* score no keisan no sai motokaraaru gap no atukai ni mondai ga aru */
-{
-	fprintf( stderr, "Unexpected error.  Please contact katoh@ifrec.osaka-u.ac.jp\n" );
-	exit( 1 );
-}
 
 
 double A__align_variousdist( int **which, double ***matrices, double **n_dynamicmtx, int penalty_l, int penalty_ex_l, char **seq1, char **seq2, double *eff1, double *eff2, double **eff1s, double **eff2s, int icyc, int jcyc, int alloclen, int constraint, double *impmatch, char *sgap1, char *sgap2, char *egap1, char *egap2, int *chudanpt, int chudanref, int *chudanres, int headgp, int tailgp )
@@ -2236,15 +1653,11 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 	double g;
 	double *currentw, *previousw;
 //	double fpenalty = (double)penalty;
-#if USE_PENALTY_EX
 	double fpenalty_ex = (double)penalty_ex_l;
-#endif
-#if 1
 	double *wtmp;
 	int *ijppt;
 	double *mjpt, *prept, *curpt;
 	int *mpjpt;
-#endif
 	static TLS double mi, *m;
 	static TLS int **ijp;
 	static TLS int mpi, *mp;
@@ -2342,9 +1755,6 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 	}
 
 
-#if SLOW
-	nmask = calloc( maxdistclass, sizeof( int ) );
-#else
 	masklist1 = AllocateIntMtx( maxdistclass, 0 );
 	masklist2 = AllocateIntMtx( maxdistclass, 0 );
 	nmask = calloc( maxdistclass, sizeof( int ) );
@@ -2370,16 +1780,9 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 	}
 	for( c=0; c<maxdistclass; c++ ) if( nmask[c] ) break;
 	if( c<maxdistclass ) reporterr( "Found a complex grouping. This step may be a bit slow.\n" );
-#endif
 
 	lgth1 = strlen( seq1[0] );
 	lgth2 = strlen( seq2[0] );
-#if 0
-	if( lgth1 == 0 || lgth2 == 0 )
-	{
-		fprintf( stderr, "WARNING (Aalignmm): lgth1=%d, lgth2=%d\n", lgth1, lgth2 );
-	}
-#endif
 	if( lgth1 == 0 && lgth2 == 0 )
 		return( 0.0 );
 
@@ -2434,15 +1837,6 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		for( i=0; i<lgth2+1; i++ ) warpj[i] = -warpbase;
 	}
 
-#if 0
-	fprintf( stderr, "####  eff in SA+++align\n" );
-	fprintf( stderr, "####  seq1[0] = %s\n", seq1[0] );
-	fprintf( stderr, "####  strlen( seq1[0] ) = %d\n", strlen( seq1[0] ) );
-	for( i=0; i<icyc; i++ ) fprintf( stderr, "eff1[%d] = %f\n", i, eff1[i] );
-	fprintf( stderr, "####  seq2[0] = %s\n", seq2[0] );
-	fprintf( stderr, "####  strlen( seq2[0] ) = %d\n", strlen( seq2[0] ) );
-	for( i=0; i<jcyc; i++ ) fprintf( stderr, "eff2[%d] = %f\n", i, eff2[i] );
-#endif
 	if( orlgth1 == 0 )
 	{
 		mseq1 = AllocateCharMtx( njob, 0 );
@@ -2488,9 +1882,6 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		ll1 = MAX( (int)(1.3*lgth1), orlgth1 ) + 100;
 		ll2 = MAX( (int)(1.3*lgth2), orlgth2 ) + 100;
 
-#if DEBUG
-		fprintf( stderr, "\ntrying to allocate (%d+%d)xn matrices ... ", ll1, ll2 );
-#endif
 
 		w1 = AllocateFloatVec( ll2+2 );
 		w2 = AllocateFloatVec( ll2+2 );
@@ -2518,9 +1909,6 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		doublework = AllocateFloatCub( maxdistclass, MAX( ll1, ll2 )+2, nalphabets ); 
 		intwork = AllocateIntCub( maxdistclass, MAX( ll1, ll2 )+2, nalphabets+1 ); 
 
-#if DEBUG
-		fprintf( stderr, "succeeded\n" );
-#endif
 
 		orlgth1 = ll1 - 100;
 		orlgth2 = ll2 - 100;
@@ -2551,32 +1939,16 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		ll1 = MAX( orlgth1, commonAlloc1 );
 		ll2 = MAX( orlgth2, commonAlloc2 );
 
-#if DEBUG
-		fprintf( stderr, "\n\ntrying to allocate %dx%d matrices ... ", ll1+1, ll2+1 );
-#endif
 
 		commonIP = AllocateIntMtx( ll1+10, ll2+10 );
 
-#if DEBUG
-		fprintf( stderr, "succeeded\n\n" );
-#endif
 
 		commonAlloc1 = ll1;
 		commonAlloc2 = ll2;
 	}
 	ijp = commonIP;
 
-#if 0
-	{
-		double t = 0.0;
-		for( i=0; i<icyc; i++ )
-			t += eff1[i];
-	fprintf( stderr, "## totaleff = %f\n", t );
-	}
-#endif
 
-#if SLOW
-#else
 //	cpmx_calc_new( seq1, cpmx1, eff1, lgth1, icyc );
 //	cpmx_calc_new( seq2, cpmx2, eff2, lgth2, jcyc );
 	for( c=0; c<maxdistclass; c++ )
@@ -2584,7 +1956,6 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		cpmx_calc_new( seq1, cpmx1s[c], eff1s[c], lgth1, icyc );
 		cpmx_calc_new( seq2, cpmx2s[c], eff2s[c], lgth2, jcyc );
 	}
-#endif
 
 	if( sgap1 )
 	{
@@ -2626,15 +1997,6 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		headgapfreq2 = 1.0;
 	}
 
-#if 0
-	fprintf( stderr, "\ngapfreq1[] =" );
-	for( i=0; i<lgth1; i++ ) fprintf( stderr, "%5.2f ", gapfreq1[i] );
-	fprintf( stderr, "\n" );
-
-	fprintf( stderr, "\ngapfreq2[] =" );
-	for( i=0; i<lgth2; i++ ) fprintf( stderr, "%5.2f ", gapfreq2[i] );
-	fprintf( stderr, "\n" );
-#endif
 	
 
 	for( i=0; i<lgth1; i++ ) 
@@ -2648,10 +2010,6 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		ogcp2[i] = 0.5 * ( 1.0 - ogcp2[i] ) * fpenalty * ( gapfreq2[i] );
 		fgcp2[i] = 0.5 * ( 1.0 - fgcp2[i] ) * fpenalty * ( gapfreq2[i] );
 	}
-#if 0
-	for( i=0; i<lgth1; i++ ) 
-		fprintf( stderr, "ogcp1[%d]=%f\n", i, ogcp1[i] );
-#endif
 
 	currentw = w1;
 	previousw = w2;
@@ -2659,9 +2017,6 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 //	for( i=0; i<icyc; i++ ) fprintf( stderr, "seq1[i] = %s\n", seq1[i] );
 //	for( j=0; j<jcyc; j++ ) fprintf( stderr, "seq2[j] = %s\n", seq2[j] );
 
-#if SLOW
-	match_calc_slow( which, matrices, initverticalw, jcyc, seq2, eff2, icyc, seq1, eff1, 0, lgth1, *doublework, *intwork, 1, 1 );
-#else
 	fillzero( initverticalw, lgth1 );
 	for( c=0; c<maxdistclass; c++ )
 	{
@@ -2673,18 +2028,12 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		if( nmask[c] ) match_calc_del( which, matrices, initverticalw, jcyc, seq2, eff2, icyc, seq1, eff1, 0, lgth1, c, nmask[c], masklist2[c], masklist1[c] );
 	}
 //	for( i=0; i<lgth1; i++ ) fprintf( stderr, "%d - %f\n", i, initverticalw[i] );
-#endif
 
 //	exit( 1 );
 
 	if( constraint )
 		imp_match_out_vead_tate( initverticalw, 0, lgth1 ); // 060306
 
-#if SLOW
-	match_calc_slow( which, matrices, currentw, icyc, seq1, eff1, jcyc, seq2, eff2, 0, lgth2, *doublework, *intwork, 1, 0 );
-//	for( i=0; i<lgth2; i++ ) fprintf( stderr, "%d - %f\n", i, currentw[i] );
-//	exit( 1 );
-#else
 	fillzero( currentw, lgth2 );
 	for( c=0; c<maxdistclass; c++ )
 	{
@@ -2693,15 +2042,9 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 	}
 //	for( i=0; i<lgth2; i++ ) fprintf( stderr, "%d - %f\n", i, currentw[i] );
 //	exit( 1 );
-#endif
 
 	if( constraint )
 		imp_match_out_vead( currentw, 0, lgth2 ); // 060306
-#if 0 // -> tbfast.c // impossible
-	if( localhom )
-		imp_match_calc( n_dynamicmtx, currentw, icyc, jcyc, lgth1, lgth2, seq1, seq2, eff1, eff2, localhom, 1, 0 );
-
-#endif
 
 	if( headgp == 1 )
 	{
@@ -2709,19 +2052,15 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		{
 //			initverticalw[i] += ( ogcp1[0] + fgcp1[i-1] ) ;
 			initverticalw[i] += ( ogcp1[0] * headgapfreq2 + fgcp1[i-1] * gapfreq2[0] ) ;
-#if USE_PENALTY_EX // 2018/Apr/23
 			initverticalw[i] += fpenalty_ex * i;
 //			reporterr( "added _ex\n" );
-#endif
 		}
 		for( j=1; j<lgth2+1; j++ )
 		{
 //			currentw[j] += ( ogcp2[0] + fgcp2[j-1] ) ;
 			currentw[j] += ( ogcp2[0] * headgapfreq1 + fgcp2[j-1] * gapfreq1[0] ) ;
-#if USE_PENALTY_EX // 2018/Apr/23
 			currentw[j] += fpenalty_ex * j;
 //			reporterr( "added _ex\n" );
-#endif
 		}
 	}
 	else
@@ -2729,42 +2068,18 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 		for( i=1; i<lgth1+1; i++ )
 		{
 			initverticalw[i] += fpenalty * TERMGAPFAC; // motto tanjun de yoi?
-#if USE_PENALTY_EX // 2018/Apr/22
 			initverticalw[i] += fpenalty_ex * i * TERMGAPFAC_EX;
 //			reporterr( "added _ex\n" );
-#endif
 		}
 		for( j=1; j<lgth2+1; j++ )
 		{
 			currentw[j] += fpenalty * TERMGAPFAC; // motto tanjun de yoi?
-#if USE_PENALTY_EX // 2018/Apr/22
 			currentw[j] += fpenalty_ex * j * TERMGAPFAC_EX;
 //			reporterr( "added _ex\n" );
-#endif
 		}
 	}
 
 
-#if OUTGAP0TRY
-	else
-	{
-		fprintf( stderr, "offset = %d\n", offset );
-		for( j=1; j<lgth2+1; j++ )
-			currentw[j] -= offset * j / 2.0;
-		for( i=1; i<lgth1+1; i++ )
-			initverticalw[i] -= offset * i / 2.0;
-	}
-#endif
-#if 0
-	fprintf( stderr, "\n   " );
-	for( j=0; j<lgth2+1; j++ ) fprintf( stderr, "    %c ", seq2[0][j] );
-	fprintf( stderr, "\n%c ", seq1[0][0]  );
-	for( j=0; j<lgth2+1; j++ )
-	{
-		fprintf( stderr, "%5.0f ", currentw[j] );
-	}
-	fprintf( stderr, "\n"  );
-#endif
 
 
 	for( j=1; j<lgth2+1; ++j ) 
@@ -2780,105 +2095,30 @@ double A__align_variousdist( int **which, double ***matrices, double **n_dynamic
 	if( tailgp ) lasti = lgth1+1; else lasti = lgth1;
 	lastj = lgth2+1;
 
-#if XXXXXXX
-fprintf( stderr, "currentw = \n" );
-for( i=0; i<lgth1+1; i++ )
-{
-	fprintf( stderr, "%5.2f ", currentw[i] );
-}
-fprintf( stderr, "\n" );
-fprintf( stderr, "initverticalw = \n" );
-for( i=0; i<lgth2+1; i++ )
-{
-	fprintf( stderr, "%5.2f ", initverticalw[i] );
-}
-fprintf( stderr, "\n" );
-fprintf( stderr, "fcgp\n" );
-for( i=0; i<lgth1; i++ ) 
-	fprintf( stderr, "fgcp1[%d]=%f\n", i, ogcp1[i] );
-for( i=0; i<lgth2; i++ ) 
-	fprintf( stderr, "fgcp2[%d]=%f\n", i, ogcp2[i] );
-#endif
 
 	for( i=1; i<lasti; i++ )
 	{
 
-#ifdef enablemultithread
-//		fprintf( stderr, "chudan = %d, %d\n", *chudanpt, chudanref );
-		if( chudanpt && *chudanpt != chudanref ) 
-		{
-//			fprintf( stderr, "\n\n## CHUUDAN!!! S\n" );
-			if( masklist1 ) freeintmtx( masklist1, maxdistclass ); masklist1 = NULL;
-			if( masklist2 ) freeintmtx( masklist2, maxdistclass ); masklist2 = NULL;
-			if( nmask ) free( nmask ); nmask = NULL;
-			*chudanres = 1;
-			return( -1.0 );
-		}
-#endif
 		wtmp = previousw; 
 		previousw = currentw;
 		currentw = wtmp;
 
 		previousw[0] = initverticalw[i-1];
 
-#if SLOW
-		match_calc_slow( which, matrices, currentw, icyc, seq1, eff1, jcyc, seq2, eff2, i, lgth2, *doublework, *intwork, 0, 0 );
-#else
 		fillzero( currentw, lgth2 );
 		for( c=0; c<maxdistclass; c++ )
 		{
 			match_calc_add( matrices[c], currentw, cpmx1s[c], cpmx2s[c], i, lgth2, doublework[c], intwork[c], 0 );
 			if( nmask[c] ) match_calc_del( which, matrices, currentw, icyc, seq1, eff1, jcyc, seq2, eff2, i, lgth2, c, nmask[c], masklist1[c], masklist2[c] );
 		}
-#endif
-#if 0
-		if( i == 1 )
-		{
-			fprintf( stderr, "\n" );
-			for( j=0; j<lgth2; j++ ) fprintf( stderr, "%d - %f\n", j, currentw[j] );
-			exit( 1 );
-		}
-#endif
 
-#if XXXXXXX
-fprintf( stderr, "\n" );
-fprintf( stderr, "i=%d\n", i );
-fprintf( stderr, "currentw = \n" );
-for( j=0; j<lgth2; j++ )
-{
-	fprintf( stderr, "%5.2f ", currentw[j] );
-}
-fprintf( stderr, "\n" );
-#endif
 		if( constraint )
 		{
 //			fprintf( stderr, "Calling imp_match_calc (o) lgth = %d, i = %d\n", lgth1, i );
-#if  0
 			imp_match_out_vead( currentw, i, lgth2 );
-#else
-			imp_match_out_vead( currentw, i, lgth2 );
-#endif
 		}
-#if XXXXXXX
-fprintf( stderr, "\n" );
-fprintf( stderr, "i=%d\n", i );
-fprintf( stderr, "currentw = \n" );
-for( j=0; j<lgth2; j++ )
-{
-	fprintf( stderr, "%5.2f ", currentw[j] );
-}
-fprintf( stderr, "\n" );
-#endif
 		currentw[0] = initverticalw[i];
 
-#if 0
-		fprintf( stderr, "%c ", seq1[0][i] );
-		for( j=0; j<lgth2+1; j++ )
-		{
-			fprintf( stderr, "%5.0f ", currentw[j] );
-		}
-		fprintf( stderr, "\n"  );
-#endif
 	
 //		mi = previousw[0] + ogcp2[1]; mpi = 0;
 		mi = previousw[0] + ogcp2[1] * gapfreq1[i-1]; mpi=0;
@@ -2907,26 +2147,9 @@ fprintf( stderr, "\n" );
 
 		for( j=1; j<lastj; j++ )
 		{
-#ifdef xxxenablemultithread
-//			fprintf( stderr, "chudan = %d, %d\n", *chudanpt, chudanref );
-			if( chudanpt && *chudanpt != chudanref ) 
-			{
-//				fprintf( stderr, "\n\n## CHUUDAN!!! S\n" );
-				if( masklist1 ) freeintmtx( masklist1, maxdistclass ); masklist1 = NULL;
-				if( masklist2 ) freeintmtx( masklist2, maxdistclass ); masklist2 = NULL;
-				if( nmask ) free( nmask ); nmask = NULL;
-				*chudanres = 1;
-				return( -1.0 );
-			}
-#endif
 			wm = *prept;
 			*ijppt = 0;
 
-#if 0
-			fprintf( stderr, "\n i=%d, j=%d %c, %c", i, j, seq1[0][i], seq2[0][j] );
-			fprintf( stderr, "%5.0f->", wm );
-			fprintf( stderr, "%5.0f? (penal=%5.2f)", g=mi+*fgcp2pt*(1.0-gapfreq1[i]), *fgcp2pt*(1.0-gapfreq1[i]) );
-#endif
 			if( (g=mi+*fgcp2pt*gf1va) > wm )
 			{
 				wm = g;
@@ -2939,14 +2162,8 @@ fprintf( stderr, "\n" );
 				mi = g;
 				mpi = j-1;
 			}
-#if USE_PENALTY_EX
 			mi += fpenalty_ex;
-#endif
 
-#if 0 
-			fprintf( stderr, "%5.0f->", wm );
-			fprintf( stderr, "%5.0f? (penal=%5.2f)", g=*mjpt+fgcp1va*(1.0-gapfreq2[j]), fgcp1va*(1.0-gapfreq2[j]) );
-#endif
 			if( (g=*mjpt+ fgcp1va* *gf2pt) > wm )
 			{
 				wm = g;
@@ -2959,16 +2176,10 @@ fprintf( stderr, "\n" );
 				*mjpt = g;
 				*mpjpt = i-1;
 			}
-#if USE_PENALTY_EX
 			m[j] += fpenalty_ex;
-#endif
 			if( trywarp )
 			{
-#if USE_PENALTY_EX
 				if( ( g=*prevwmrecordspt++ + fpenalty_shift + fpenalty_ex * ( i - prevwarpi[j-1] + j - prevwarpj[j-1] ) ) > wm ) // naka ha osokute kamawanai
-#else
-				if( ( g=*prevwmrecordspt++ + fpenalty_shift ) > wm ) // naka ha osokute kamawanai
-#endif
 				{
 					if( warpn && prevwarpi[j-1] == warpis[warpn-1] && prevwarpj[j-1] == warpjs[warpn-1] )
 					{
@@ -3005,9 +2216,6 @@ fprintf( stderr, "\n" );
 				warpjpt++;
 			}
 
-#if 0
-			fprintf( stderr, "%5.0f ", wm );
-#endif
 			*curpt++ += wm;
 			ijppt++;
 			mjpt++;
@@ -3041,15 +2249,6 @@ fprintf( stderr, "\n" );
 	}
 
 
-#if OUTGAP0TRY
-	if( !outgap )
-	{
-		for( j=1; j<lgth2+1; j++ )
-			currentw[j] -= offset * ( lgth2 - j ) / 2.0;
-		for( i=1; i<lgth1+1; i++ )
-			lastverticalw[i] -= offset * ( lgth1 - i  / 2.0);
-	}
-#endif
 		
 	/*
 	fprintf( stderr, "\n" );
@@ -3086,12 +2285,6 @@ fprintf( stderr, "\n" );
 
 	for( i=0; i<icyc; i++ ) strcpy( seq1[i], mseq1[i] );
 	for( j=0; j<jcyc; j++ ) strcpy( seq2[j], mseq2[j] );
-#if 0
-	fprintf( stderr, "\n" );
-	for( i=0; i<icyc; i++ ) fprintf( stderr, "%s\n", mseq1[i] );
-	fprintf( stderr, "#####\n" );
-	for( j=0; j<jcyc; j++ ) fprintf( stderr, "%s\n", mseq2[j] );
-#endif
 
 //	fprintf( stderr, "wm = %f\n", wm );
 

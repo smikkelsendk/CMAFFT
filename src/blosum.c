@@ -112,31 +112,6 @@ void BLOSUMmtx( int n, double **matrix, double *freq, unsigned char *amino, char
       -2,     -1,     -2,     -3,     -3,     -1,     -2,     -3,      2,     -1,     -1,     -2,      0,      4,     -3,     -2,     -2,      2,      8,
        0,     -3,     -3,     -4,     -1,     -3,     -3,     -4,     -4,      4,      1,     -3,      1,     -1,     -3,     -2,      0,     -3,     -1,      5,
     };
-#if 0
-	double tmpmtx62[] = 
-	{
-      6,
-     -2,      8,
-     -2,     -1,      8,
-     -3,     -2,      2,      9,
-     -1,     -5,     -4,     -5,     13,
-     -1,      1,      0,      0,     -4,      8,
-     -1,      0,      0,      2,     -5,      3,      7,
-      0,     -3,     -1,     -2,     -4,     -3,     -3,      8,
-     -2,      0,      1,     -2,     -4,      1,      0,     -3,     11,
-     -2,     -4,     -5,     -5,     -2,     -4,     -5,     -6,     -5,      6,
-     -2,     -3,     -5,     -5,     -2,     -3,     -4,     -5,     -4,      2,      6,
-     -1,      3,      0,     -1,     -5,      2,      1,     -2,     -1,     -4,     -4,      7,
-     -1,     -2,     -3,     -5,     -2,     -1,     -3,     -4,     -2,      2,      3,     -2,      8,
-     -3,     -4,     -4,     -5,     -4,     -5,     -5,     -5,     -2,      0,      1,     -5,      0,      9,
-     -1,     -3,     -3,     -2,     -4,     -2,     -2,     -3,     -3,     -4,     -4,     -2,     -4,     -5,     11,
-      2,     -1,      1,      0,     -1,      0,      0,      0,     -1,     -4,     -4,      0,     -2,     -4,     -1,      6,
-      0,     -2,      0,     -2,     -1,     -1,     -1,     -2,     -3,     -1,     -2,     -1,     -1,     -3,     -2,      2,      7,
-     -4,     -4,     -6,     -6,     -3,     -3,     -4,     -4,     -4,     -4,     -2,     -4,     -2,      1,     -5,     -4,     -4,     16,
-     -3,     -3,     -3,     -5,     -4,     -2,     -3,     -5,      3,     -2,     -2,     -3,     -1,      4,     -4,     -3,     -2,      3,     10,
-      0,     -4,     -4,     -5,     -1,     -3,     -4,     -5,     -5,      4,      1,     -3,      1,     -1,     -4,     -2,      0,     -4,     -2,      6,
-	};
-#else
 	double tmpmtx62[] = 
 	{ 5.893685,
 	 -2.120252,  8.210189,
@@ -159,7 +134,6 @@ void BLOSUMmtx( int n, double **matrix, double *freq, unsigned char *amino, char
 	 -2.646022, -2.540799, -3.122641, -4.597428, -3.610671, -2.131601, -3.030688, -4.559647,  2.538948, -1.997058, -1.593097, -2.730047, -1.492308,  4.408690, -4.379667, -2.528713, -2.408996,  3.231335,  9.892544,
 	 -0.284140, -3.753871, -4.314525, -4.713963, -1.211518, -3.297575, -3.663425, -4.708118, -4.676220,  3.820569,  1.182672, -3.393535,  1.030861, -1.273542, -3.523054, -2.469318, -0.083276, -4.251392, -1.811267,  5.653391,
 	};
-#endif
 	double tmpmtx80[] = 
 	{
       7,
@@ -291,50 +265,6 @@ void BLOSUMmtx( int n, double **matrix, double *freq, unsigned char *amino, char
 		for( i=0; i<20; i++ ) freq[i] = freqd[i];
 
 	if( n == -1 ) free( tmpmtx );
-#if 0
-	av = 0.0;
-	for( i=0; i<20; i++ )
-		av += matrix[i][i];
-	av /= 20;
-	fprintf( stdout, "av = %f\n", av );
-
-	for( i=0; i<20; i++ ) for( j=0; j<20; j++ )
-		matrix[i][j] /= av;
-
-	av = wav = 0;
-	count = 0;
-	wcount = 0.0;
-	tmptmp = 0.0;
-	for( i=0; i<20; i++ )
-	{
-		fprintf( stdout, "freq[%d] = %f\n", i, freq[i] );
-		tmptmp += freq[i];
-		for( j=0; j<20; j++ )
-		{
-			av += matrix[i][j];
-			wav += freq[i] * freq[j] * matrix[i][j];
-			count++;
-			wcount += freq[i] * freq[j];
-		}
-	}
-
-	av /= count;
-	wav /= wcount;
-	fprintf( stdout, "av = %f\n", av );
-	fprintf( stdout, "wav = %f\n", wav );
-	fprintf( stdout, "wcount = %f\n", wcount );
-	fprintf( stdout, "tmptmp = %f\n", tmptmp );
-
-	for( i=0; i<20; i++ )
-	{
-		for( j=0; j<=i; j++ )
-		{
-			fprintf( stderr, "## %d-%d, %f\n", i, j, matrix[i][j] );
-		}
-	}
-
-	exit( 1 );
-#endif
 
     for( i=0; i<26; i++ ) amino[i] = locaminod[i];
     for( i=0; i<26; i++ ) amino_grp[(int)amino[i]] = locgrpd[i];
@@ -430,22 +360,5 @@ int extendedmtx( double **matrix, double *freq, unsigned char *amino, char *amin
 
 	userdefined = overridematrix( matrix );
 
-#if 0 // user-defined matrix + user-defined freqency ga aru toki fukkatsu saseru.
-	if( tmpmtx[400] != -1.0 ) 
-	{
-		for( i=0; i<20; i++ ) freq[i] = tmpmtx[400+i];
-		av = 0.0;
-		for( i=0; i<20; i++ ) av += freq[i];
-		for( i=0; i<20; i++ ) freq[i] /= av;
-	}
-	else
-		for( i=0; i<20; i++ ) freq[i] = freqd[i];
-#endif
-#if 0
-	for( i=0; i<nalphabets; i++ )
-	{
-		fprintf( stderr, "%d: %c, %d, %f\n", i, amino[i], amino_grp[amino[i]], freq[i] );
-	}
-#endif
 	return userdefined;
 }

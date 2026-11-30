@@ -60,12 +60,6 @@ static double Atracking( double *lasthorizontalw, double *lastverticalw,
 	lgth1 = strlen( seq1[0] );
 	lgth2 = strlen( seq2[0] );
 
-#if DEBUG
-	for( i=0; i<lgth1; i++ ) 
-	{
-		fprintf( stderr, "lastverticalw[%d] = %f\n", i, lastverticalw[i] );
-	}
-#endif
  
 	if( outgap == 1 )
 		;
@@ -183,10 +177,6 @@ double Aalign( char **seq1, char **seq2, double *eff1, double *eff2, int icyc, i
 	static TLS double **doublework;
 	static TLS int orlgth1 = 0, orlgth2 = 0;
 
-#if DEBUG
-	fprintf( stderr, "eff in SA+++align\n" );
-	for( i=0; i<icyc; i++ ) fprintf( stderr, "eff1[%d] = %f\n", i, eff1[i] );
-#endif
 	if( orlgth1 == 0 )
 	{
 		mseq1 = AllocateCharMtx( njob, 1 ); 

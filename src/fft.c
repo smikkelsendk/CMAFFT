@@ -65,22 +65,8 @@ int fft(int n, Fukusosuu *x, int freeflag)
         n4 = n / 4;
         if (n != last_n || n == 0) {
                 last_n = n;
-#if 0
-                if (sintbl != NULL) {
-					free(sintbl);
-					sintbl = NULL;
-				}
-                if (bitrev != NULL) {
-					free(bitrev);
-					bitrev = NULL;
-				}
-                if (n == 0) return 0;  /*  */
-                sintbl = (double *)malloc((n + n4) * sizeof(double));
-                bitrev = (int *)malloc(n * sizeof(int));
-#else /* by T. Nishiyama */
 				sintbl = realloc(sintbl, (n + n4) * sizeof(double));
 				bitrev = realloc(bitrev, n * sizeof(int));
-#endif
                 if (sintbl == NULL || bitrev == NULL) {
                         fprintf(stderr, "\n");  return 1;
                 }
@@ -95,22 +81,12 @@ int fft(int n, Fukusosuu *x, int freeflag)
                 }
         }
         for (k = 1; k < n; k = k2) {    /*  */
-#if 0
-				fprintf( stderr, "%d / %d\n", k, n );
-#endif
                 h = 0;  k2 = k + k;  d = n / k2;
                 for (j = 0; j < k; j++) {
-#if 0
-					if( j % 1 == 0 )
-						fprintf( stderr, "%d / %d\r", j, k );
-#endif
                         c = sintbl[h + n4];
                         if (inverse) s = - sintbl[h];
                         else         s =   sintbl[h];
                         for (i = j; i < n; i += k2) {
-#if 0
-								if( k>=4194000 ) fprintf( stderr, "in loop %d -  %d < %d, k2=%d\r", j, i, n, k2 );
-#endif
                                 ik = i + k;
                                 dR = s * x[ik].I + c * x[ik].R;
                                 dI = c * x[ik].I - s * x[ik].R;
