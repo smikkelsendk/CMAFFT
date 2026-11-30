@@ -24,4 +24,36 @@ void dp_workspace_free( dp_workspace *ws );
 double dp_align11( dp_workspace *ws, const scoring *sc, double dyn[26][26],
                    char *seq1, char *seq2, int alloclen, int headgp, int tailgp, char gapchar );
 
+/* Arguments of the profile aligner beyond the two groups. */
+typedef struct {
+	double (*dyn)[26];      /* substitution matrix by residue code */
+	int penalty, penalty_ex;/* gap open / extension (scaled, as sc->penalty) */
+	int headgp, tailgp;     /* score terminal gaps */
+	char gapchar;
+	int legacygapcost;      /* --leavegappyregion */
+	/* terminal gap patterns of the groups (FFT segments); NULL if unused */
+	char *sgap1, *sgap2, *egap1, *egap2;
+	/* profile cache along a guide tree: profiles of the two children and
+	 * the slot for the merged profile (MAFFT's cpmxhist); NULL if unused */
+	double ***cpmxchild0, ***cpmxchild1, ***cpmxresult;
+	double orieff1, orieff2;
+	/* profile reuse between consecutive calls that add one sequence to the
+	 * same first group (progressive steps along a chain) */
+	int firstmem, calledbyfulltreebase, allow_reuse;
+	int cache_ok;           /* 0 if the matrix varies per merge */
+} dp_profile_args;
+
+void dp_profile_args_default( dp_profile_args *a, const scoring *sc, double dyn[26][26] );
+
+/* Profile-profile alignment of groups seq1[0..icyc) and seq2[0..jcyc) with
+ * weights eff1/eff2 (each summing to 1); MAFFT's A__align without
+ * constraints.  Sequences are rewritten in place (alloclen per buffer).
+ * Returns the score. */
+double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_args *a,
+                         char **seq1, char **seq2, double *eff1, double *eff2,
+                         int icyc, int jcyc, int alloclen );
+
+/* Free a profile-cache entry produced through cpmxresult. */
+void dp_profile_cache_free( double **entry );
+
 #endif

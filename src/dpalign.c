@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #define TERMGAPFAC 0.0
 #define TERMGAPFAC_EX 0.0
@@ -24,6 +25,22 @@ struct dp_workspace {
 	int **ijp;          /* traceback, (len1+10) x (len2+10) */
 	int ijp1, ijp2;
 	double (*amino_dyn)[256];   /* letter-indexed copy of the dynamic matrix */
+
+	/* profile (dp_align_profile) buffers; orlgth1/2 follow A__align's
+	 * growth rule because profile reuse is disabled on every regrowth */
+	struct {
+		int orlgth1, orlgth2, nalpha;
+		double *w1, *w2, *match, *initverticalw, *lastverticalw, *m;
+		int *mp;
+		double *ogcp1, *ogcp1o, *ogcp2, *ogcp2o, *fgcp1, *fgcp1o, *fgcp2, *fgcp2o;
+		double **cpmx1, **cpmx2;
+		double *gapfreq1, *gapfreq2;
+		double **doublework;   /* sparse copy of the second profile */
+		int **intwork;
+		int nwork;
+		double *scarr;
+		int previousfirstlen, previousicyc, previousfirstmem, previouscall;
+	} pf;
 };
 
 static void *xmalloc( size_t n )
@@ -69,9 +86,36 @@ static void free_pair( dp_workspace *ws )
 	ws->len1 = ws->len2 = 0;
 }
 
+static void free_rows( double **m, int n )
+{
+	int i;
+	if( !m ) return;
+	for( i=0; i<n; i++ ) free( m[i] );
+	free( m );
+}
+
+static void free_profile( dp_workspace *ws )
+{
+	int i;
+	free( ws->pf.w1 ); free( ws->pf.w2 ); free( ws->pf.match );
+	free( ws->pf.initverticalw ); free( ws->pf.lastverticalw );
+	free( ws->pf.m ); free( ws->pf.mp );
+	free( ws->pf.ogcp1 ); free( ws->pf.ogcp1o ); free( ws->pf.ogcp2 ); free( ws->pf.ogcp2o );
+	free( ws->pf.fgcp1 ); free( ws->pf.fgcp1o ); free( ws->pf.fgcp2 ); free( ws->pf.fgcp2o );
+	free_rows( ws->pf.cpmx1, ws->pf.nalpha );
+	free_rows( ws->pf.cpmx2, ws->pf.nalpha );
+	free( ws->pf.gapfreq1 ); free( ws->pf.gapfreq2 );
+	free_rows( ws->pf.doublework, ws->pf.nwork );
+	if( ws->pf.intwork ) for( i=0; i<ws->pf.nwork; i++ ) free( ws->pf.intwork[i] );
+	free( ws->pf.intwork );
+	free( ws->pf.scarr );
+	memset( &ws->pf, 0, sizeof ws->pf );
+}
+
 void dp_workspace_free( dp_workspace *ws )
 {
 	if( !ws ) return;
+	free_profile( ws );
 	free_pair( ws );
 	free_ijp( ws );
 	free( ws->amino_dyn );
@@ -468,5 +512,1053 @@ double dp_align11( dp_workspace *ws, const scoring *sc, double dyn[26][26],
 	}
 	strcpy( seq1, r1 );
 	strcpy( seq2, r2 );
+	return wm;
+}
+
+/* ======================================================================== */
+/* profile-profile alignment (A__align)                                     */
+
+void dp_profile_args_default( dp_profile_args *a, const scoring *sc, double dyn[26][26] )
+{
+	memset( a, 0, sizeof *a );
+	a->dyn = dyn;
+	a->penalty = sc->penalty;
+	a->penalty_ex = sc->penalty_ex;
+	a->headgp = a->tailgp = 1;
+	a->gapchar = '-';
+	a->firstmem = -1;
+	a->allow_reuse = 1;
+	a->cache_ok = 1;
+}
+
+void dp_profile_cache_free( double **entry )
+{
+	int i;
+	if( !entry ) return;
+	for( i=0; entry[i]; i++ ) free( entry[i] );
+	free( entry );
+}
+
+static double **alloc_rows( int n, int len )
+{
+	int i;
+	double **m = xcalloc( n + 1, sizeof( double * ) );
+	for( i=0; i<n; i++ ) m[i] = xcalloc( len, sizeof( double ) );
+	return m;
+}
+
+/* residue profile: cpmx[code][column] = summed weights */
+static void cpmx_calc_new( const scoring *sc, char **seq, double **cpmx, const double *eff, int lgth, int clus )
+{
+	int i, j, k;
+	for( j=0; j<sc->nalphabets; j++ ) for( i=0; i<lgth; i++ ) cpmx[j][i] = 0.0;
+	for( k=0; k<clus; k++ )
+	{
+		double feff = (double)eff[k];
+		const char *seqpt = seq[k];
+		for( j=0; j<lgth; j++ )
+			cpmx[(unsigned char)sc->amino_n[(unsigned char)*seqpt++]][j] += feff;
+	}
+}
+
+/* add the last member to a profile computed for the others */
+static void cpmx_calc_add( const scoring *sc, char **seq, double **cpmx, const double *eff, int lgth, int clus )
+{
+	int newmem = clus-1, i, j;
+	double neweff = eff[clus-1], orieff = 1.0-neweff;
+	for( j=0; j<lgth; j++ )
+	{
+		for( i=0; i<sc->nalphabets; i++ ) cpmx[i][j] *= orieff;
+		cpmx[(unsigned char)sc->amino_n[(unsigned char)seq[newmem][j]]][j] += neweff;
+	}
+}
+
+static void gapcountf( double *freq, char **seq, int nseq, const double *eff, int lgth )
+{
+	int i, j;
+	for( i=0; i<lgth; i++ )
+	{
+		double fr = 0.0;
+		for( j=0; j<nseq; j++ ) if( seq[j][i] == '-' ) fr += eff[j];
+		freq[i] = fr;
+	}
+}
+
+static void gapcountadd( double *freq, char **seq, int nseq, const double *eff, int lgth )
+{
+	int i, j = nseq-1;
+	double newfr = eff[j], orifr = 1.0 - newfr;
+	for( i=0; i<lgth; i++ )
+	{
+		freq[i] = 1.0 - freq[i];
+		freq[i] *= orifr;
+		if( seq[j][i] == '-' ) freq[i] += newfr;
+	}
+}
+
+static void outgapcount( double *freq, int nseq, const char *gappat, const double *eff )
+{
+	int j;
+	double fr = 0.0;
+	for( j=0; j<nseq; j++ ) if( gappat[j] == '-' ) fr += eff[j];
+	*freq = fr;
+}
+
+/* weighted counts of gap openings / gap ends per column */
+static void st_OpeningGapCount( double *ogcp, int clus, char **seq, const double *eff, int len )
+{
+	int i, j, gc, gb;
+	double *fpt;
+	for( i=0; i<len; i++ ) ogcp[i] = 0.0;
+	for( j=0; j<clus; j++ )
+	{
+		double feff = (double)eff[j];
+		const char *spt = seq[j];
+		fpt = ogcp;
+		gc = 0;
+		for( i=len; i--; )
+		{
+			gb = gc;
+			gc = ( *spt++ == '-' );
+			if( !gb && gc ) *fpt += feff;
+			fpt++;
+		}
+	}
+	ogcp[len] = 0.0;
+}
+
+static void st_OpeningGapAdd( double *ogcp, int clus, char **seq, const double *eff, int len )
+{
+	int i, gc, gb, j = clus-1;
+	double neweff = eff[clus-1], orieff = 1.0 - neweff, feff = (double)eff[j], *fpt = ogcp;
+	const char *spt = seq[j];
+	gc = 0;
+	for( i=len; i--; )
+	{
+		gb = gc;
+		gc = ( *spt++ == '-' );
+		*fpt *= orieff;
+		if( !gb && gc ) *fpt += feff;
+		fpt++;
+	}
+	ogcp[len] = 0.0;
+}
+
+static void st_FinalGapCount( double *fgcp, int clus, char **seq, const double *eff, int len )
+{
+	int i, j, gc, gb;
+	double *fpt;
+	for( i=0; i<len; i++ ) fgcp[i] = 0.0;
+	for( j=0; j<clus; j++ )
+	{
+		double feff = (double)eff[j];
+		const char *spt = seq[j];
+		fpt = fgcp;
+		gc = ( *spt == '-' );
+		for( i=len; i--; )
+		{
+			gb = gc;
+			gc = ( *++spt == '-' );
+			if( gb && !gc ) *fpt += feff;
+			fpt++;
+		}
+		gb = gc;
+		gc = 0;
+		if( gb && !gc ) *fpt += feff;
+	}
+}
+
+static void st_FinalGapAdd( double *fgcp, int clus, char **seq, const double *eff, int len )
+{
+	int i, gc, gb, j = clus-1;
+	double neweff = eff[clus-1], orieff = 1.0 - neweff, feff = (double)eff[j], *fpt = fgcp;
+	const char *spt = seq[j];
+	gc = ( *spt == '-' );
+	for( i=len; i--; )
+	{
+		*fpt *= orieff;
+		gb = gc;
+		gc = ( *++spt == '-' );
+		if( gb && !gc ) *fpt += feff;
+		fpt++;
+	}
+	*fpt *= orieff;
+	gb = gc;
+	gc = 0;
+	if( gb && !gc ) *fpt += feff;
+}
+
+static void new_OpeningGapCount( double *ogcp, int clus, char **seq, const double *eff, int len, const char *sgappat )
+{
+	int i, j, gc, gb;
+	double *fpt;
+	for( i=0; i<len; i++ ) ogcp[i] = 0.0;
+	for( j=0; j<clus; j++ )
+	{
+		double feff = (double)eff[j];
+		const char *spt = seq[j];
+		fpt = ogcp;
+		gc = ( sgappat[j] == '-' );
+		for( i=len; i--; )
+		{
+			gb = gc;
+			gc = ( *spt++ == '-' );
+			if( !gb && gc ) *fpt += feff;
+			fpt++;
+		}
+	}
+}
+
+static void new_FinalGapCount( double *fgcp, int clus, char **seq, const double *eff, int len, const char *egappat )
+{
+	int i, j, gc, gb;
+	double *fpt;
+	for( i=0; i<len; i++ ) fgcp[i] = 0.0;
+	for( j=0; j<clus; j++ )
+	{
+		double feff = (double)eff[j];
+		const char *spt = seq[j];
+		fpt = fgcp;
+		gc = ( *spt == '-' );
+		for( i=len; i--; )
+		{
+			gb = gc;
+			gc = ( *++spt == '-' );
+			if( gb && !gc ) *fpt += feff;
+			fpt++;
+		}
+		gb = gc;
+		gc = ( egappat[j] == '-' );
+		if( gb && !gc ) *fpt += feff;
+	}
+}
+
+/* match[j] = score of column i1 of profile 1 against column j of profile 2.
+ * With initialize, the non-zero entries of cpmx2 are first collected into
+ * the workspace (and reused by later calls with initialize == 0). */
+static void match_calc( dp_workspace *ws, int nalphabets, double (*dyn)[26], double *match,
+                        double **cpmx1, double **cpmx2, int i1, int lgth2, int initialize )
+{
+	int j, l;
+	double **cpmxpd = ws->pf.doublework, *matchpt, *cpmxpdpt, *scarr = ws->pf.scarr;
+	int **cpmxpdn = ws->pf.intwork, *cpmxpdnpt;
+
+	if( initialize )
+	{
+		for( j=0; j<lgth2; j++ )
+		{
+			int count = 0;
+			for( l=0; l<nalphabets; l++ )
+			{
+				if( cpmx2[l][j] )
+				{
+					cpmxpd[j][count] = cpmx2[l][j];
+					cpmxpdn[j][count] = l;
+					count++;
+				}
+			}
+			cpmxpdn[j][count] = -1;
+		}
+	}
+	for( l=0; l<nalphabets; l++ )
+	{
+		scarr[l] = 0.0;
+		for( j=0; j<nalphabets; j++ )
+			scarr[l] += dyn[j][l] * cpmx1[j][i1];
+	}
+	matchpt = match;
+	for( j=0; j<lgth2; j++ )
+	{
+		*matchpt = 0.0;
+		cpmxpdnpt = cpmxpdn[j];
+		cpmxpdpt = cpmxpd[j];
+		while( *cpmxpdnpt > -1 )
+			*matchpt += scarr[*cpmxpdnpt++] * *cpmxpdpt++;
+		matchpt++;
+	}
+}
+
+/* --- merged-profile cache (createcpmxresult and friends) --- */
+
+static void createcpmxresult( int nalphabets, double **cpmxresult, int limk, double eff1, double eff2,
+                              double ***cpmx1, double ***cpmx2, const char *gaptable1, const char *gaptable2,
+                              int usehist1, int usehist2 )
+{
+	int i, j, p, alen = (int)strlen( gaptable1 );
+	for( i=0; i<nalphabets; i++ )
+	{
+		cpmxresult[i] = xcalloc( limk+1, sizeof( double ) );
+		for( j=0; j<alen; j++ ) cpmxresult[i][j] = 0.0;
+		for( j=0,p=0; j<alen; j++ )
+			if( gaptable1[j] != '-' ) cpmxresult[i][j] += ( *cpmx1 )[i][p++] * eff1;
+		for( j=0,p=0; j<alen; j++ )
+			if( gaptable2[j] != '-' ) cpmxresult[i][j] += ( *cpmx2 )[i][p++] * eff2;
+		if( usehist1 ) { free( ( *cpmx1 )[i] ); ( *cpmx1 )[i] = NULL; }
+		if( usehist2 ) { free( ( *cpmx2 )[i] ); ( *cpmx2 )[i] = NULL; }
+	}
+	if( usehist1 ) { free( *cpmx1 ); *cpmx1 = NULL; }
+	if( usehist2 ) { free( *cpmx2 ); *cpmx2 = NULL; }
+}
+
+static void creategapfreqresult( double **gapfresult, int limk, double eff1, double eff2, const double *gapf1,
+                                 const double *gapf2, const char *gaptable1, const char *gaptable2 )
+{
+	int j, p, alen = (int)strlen( gaptable1 );
+	*gapfresult = xcalloc( limk+1, sizeof( double ) );
+	for( j=0; j<alen+1; j++ ) ( *gapfresult )[j] = 0.0;
+	for( j=0,p=0; j<alen+1; j++ )
+		if( gaptable1[j] != '-' ) ( *gapfresult )[j] += gapf1[p++] * eff1;
+	for( j=0,p=0; j<alen; j++ )
+		if( gaptable2[j] != '-' ) ( *gapfresult )[j] += gapf2[p++] * eff2;
+	( *gapfresult )[j] = 1.0;
+}
+
+static void createogresult( double **gapfresult, int limk, double eff1, double eff2, const double *ori1, const double *ori2,
+                            const double *gf1, const double *gf2, const char *gaptable1, const char *gaptable2 )
+{
+	int j, p, alen = (int)strlen( gaptable1 );
+	*gapfresult = xcalloc( limk+1, sizeof( double ) );
+	for( j=0; j<alen; j++ ) ( *gapfresult )[j] = 0.0;
+	for( j=0,p=0; j<alen; j++ )
+	{
+		if( gaptable1[j] == '-' )
+		{
+			if( j == 0 ) ( *gapfresult )[j] += 1.0 * eff1;
+			else if( gaptable1[j-1] != '-' ) ( *gapfresult )[j] += ( gf1[p-1] ) * eff1;
+		}
+		else
+		{
+			if( j == 0 || gaptable1[j-1] != '-' ) ( *gapfresult )[j] += ori1[p] * eff1;
+			p++;
+		}
+	}
+	for( j=0,p=0; j<alen; j++ )
+	{
+		if( gaptable2[j] == '-' )
+		{
+			if( j == 0 ) ( *gapfresult )[j] += 1.0 * eff2;
+			else if( gaptable2[j-1] != '-' ) ( *gapfresult )[j] += ( gf2[p-1] ) * eff2;
+		}
+		else
+		{
+			if( j == 0 || gaptable2[j-1] != '-' ) ( *gapfresult )[j] += ori2[p] * eff2;
+			p++;
+		}
+	}
+}
+
+static void createfgresult( double **gapfresult, int limk, double eff1, double eff2, const double *ori1, const double *ori2,
+                            const double *gf1, const double *gf2, const char *gaptable1, const char *gaptable2 )
+{
+	int j, p, alen = (int)strlen( gaptable1 );
+	*gapfresult = xcalloc( limk+1, sizeof( double ) );
+	for( j=0; j<alen; j++ ) ( *gapfresult )[j] = 0.0;
+	for( j=0,p=0; j<alen; j++ )
+	{
+		if( gaptable1[j] == '-' )
+		{
+			if( j == alen-1 ) ( *gapfresult )[j] += eff1;
+			else if( gaptable1[j+1] != '-' ) ( *gapfresult )[j] += gf1[p] * eff1;
+		}
+		else
+		{
+			if( gaptable1[j+1] != '-' ) ( *gapfresult )[j] += ori1[p] * eff1;
+			p++;
+		}
+	}
+	for( j=0,p=0; j<alen; j++ )
+	{
+		if( gaptable2[j] == '-' )
+		{
+			if( j == alen-1 ) ( *gapfresult )[j] += eff2;
+			else if( gaptable2[j+1] != '-' ) ( *gapfresult )[j] += gf2[p] * eff2;
+		}
+		else
+		{
+			if( gaptable2[j+1] != '-' ) ( *gapfresult )[j] += ori2[p] * eff2;
+			p++;
+		}
+	}
+}
+
+/* insert gaps into ori following the gap table */
+static void gapireru( char *res, const char *ori, const char *gt, char gapchar )
+{
+	char g;
+	while( ( g = *gt++ ) )
+	{
+		if( g == '-' ) *res++ = gapchar;
+		else *res++ = *ori++;
+	}
+	*res = 0;
+}
+
+/* Traceback for the profile aligner (Atracking in Salignmm.c).  Builds the
+ * gap tables in gt1bk/gt2bk (returned through gt1/gt2) and the aligned
+ * groups in mseq1/mseq2. */
+static double traceback_profile( double *lasthorizontalw, double *lastverticalw, double fpenalty, double fpenalty_ex,
+                                 char **seq1, char **seq2, char **mseq1, char **mseq2, int **ijp, int icyc, int jcyc,
+                                 int tailgp, const int *warpis, const int *warpjs, int warpbase, int *ngap1, int *ngap2,
+                                 int reuseprofiles, char *gt1bk, char *gt2bk, char **gt1, char **gt2, char gapchar )
+{
+	int i, j, l, iin, jin, ifi, jfi, k, limk;
+	int lgth1 = (int)strlen( seq1[0] ), lgth2 = (int)strlen( seq2[0] );
+	double wm = 0.0;
+	char *gaptable1, *gaptable2;
+
+	if( tailgp != 1 )
+	{
+		double g;
+		wm = lasthorizontalw[lgth2-1] - 1.0;
+		for( j=lgth2-2; j>=0; j-- )
+		{
+			if( ( g = lasthorizontalw[j] + ( fpenalty * TERMGAPFAC + fpenalty_ex * ( lgth2-1-j ) * TERMGAPFAC_EX ) ) > wm )
+			{
+				wm = g;
+				ijp[lgth1][lgth2] = -( lgth2 - j );
+			}
+		}
+		for( i=lgth1-2; i>=0; i-- )
+		{
+			if( ( g = lastverticalw[i] + ( fpenalty * TERMGAPFAC + fpenalty_ex * ( lgth1-1-i ) * TERMGAPFAC_EX ) ) > wm )
+			{
+				wm = g;
+				ijp[lgth1][lgth2] = +( lgth1 - i );
+			}
+		}
+		if( lasthorizontalw[lgth2-1] > wm )
+		{
+			wm = lasthorizontalw[lgth2-1];
+			ijp[lgth1][lgth2] = 0;
+		}
+	}
+	for( i=0; i<lgth1+1; i++ ) ijp[i][0] = i + 1;
+	for( j=0; j<lgth2+1; j++ ) ijp[0][j] = -( j + 1 );
+
+	gaptable1 = gt1bk + lgth1+lgth2;
+	*gaptable1 = 0;
+	gaptable2 = gt2bk + lgth1+lgth2;
+	*gaptable2 = 0;
+
+	iin = lgth1; jin = lgth2;
+	limk = lgth1+lgth2 + 1;
+	for( k=0; k<limk; k++ )
+	{
+		if( ijp[iin][jin] >= warpbase )
+		{
+			ifi = warpis[ijp[iin][jin]-warpbase];
+			jfi = warpjs[ijp[iin][jin]-warpbase];
+		}
+		else if( ijp[iin][jin] < 0 )
+		{
+			ifi = iin-1; jfi = jin+ijp[iin][jin];
+		}
+		else if( ijp[iin][jin] > 0 )
+		{
+			ifi = iin-ijp[iin][jin]; jfi = jin-1;
+		}
+		else
+		{
+			ifi = iin-1; jfi = jin-1;
+		}
+		if( ifi == -warpbase && jfi == -warpbase )
+		{
+			l = iin;
+			while( --l >= 0 )
+			{
+				*--gaptable1 = 'o';
+				*--gaptable2 = '-';
+				k++;
+			}
+			l = jin;
+			while( --l >= 0 )
+			{
+				*--gaptable1 = '-';
+				*--gaptable2 = 'o';
+				k++;
+			}
+			break;
+		}
+		else
+		{
+			l = iin - ifi;
+			while( --l )
+			{
+				*--gaptable1 = 'o';
+				*--gaptable2 = '-';
+				k++;
+			}
+			l = jin - jfi;
+			while( --l )
+			{
+				*--gaptable1 = '-';
+				*--gaptable2 = 'o';
+				k++;
+			}
+		}
+		if( iin <= 0 || jin <= 0 ) break;
+		*--gaptable1 = 'o';
+		*--gaptable2 = 'o';
+		k++;
+		iin = ifi; jin = jfi;
+	}
+
+	*ngap1 = strchr( gaptable1, '-' ) ? 1 : 0;
+	*ngap2 = strchr( gaptable2, '-' ) ? 1 : 0;
+
+	if( *ngap1 == 0 && reuseprofiles )
+		;
+	else if( *ngap1 == 0 )
+	{
+		limk = (int)( gt1bk + lgth1+lgth2 - gaptable1 );
+		for( i=0; i<icyc; i++ )
+		{
+			strncpy( mseq1[i], seq1[i], limk );
+			mseq1[i][limk] = 0;
+		}
+	}
+	else
+		for( i=0; i<icyc; i++ ) gapireru( mseq1[i], seq1[i], gaptable1, gapchar );
+
+	if( *ngap2 == 0 && reuseprofiles )
+		;
+	else if( *ngap2 == 0 )
+	{
+		limk = (int)( gt2bk + lgth1+lgth2 - gaptable2 );
+		for( j=0; j<jcyc; j++ )
+		{
+			strncpy( mseq2[j], seq2[j], limk );
+			mseq2[j][limk] = 0;
+		}
+	}
+	else
+		for( j=0; j<jcyc; j++ ) gapireru( mseq2[j], seq2[j], gaptable2, gapchar );
+
+	*gt1 = gaptable1;
+	*gt2 = gaptable2;
+	return wm;
+}
+
+static void grow_profile( dp_workspace *ws, int nalphabets, int lgth1, int lgth2 )
+{
+	int i, ll1, ll2, nw;
+	if( !( lgth1 > ws->pf.orlgth1 || lgth2 > ws->pf.orlgth2 ) && ws->pf.nalpha == nalphabets ) return;
+	ll1 = ( (int)( 1.3*lgth1 ) > ws->pf.orlgth1 ? (int)( 1.3*lgth1 ) : ws->pf.orlgth1 ) + 100;
+	ll2 = ( (int)( 1.3*lgth2 ) > ws->pf.orlgth2 ? (int)( 1.3*lgth2 ) : ws->pf.orlgth2 ) + 100;
+	{
+		/* keep the reuse bookkeeping, as A__align does across regrowth */
+		int a = ws->pf.previousfirstmem, b = ws->pf.previouscall;
+		free_profile( ws );
+		ws->pf.previousfirstmem = a;
+		ws->pf.previouscall = b;
+	}
+	ws->pf.nalpha = nalphabets;
+	ws->pf.w1 = xcalloc( ll2+2, sizeof( double ) );
+	ws->pf.w2 = xcalloc( ll2+2, sizeof( double ) );
+	ws->pf.match = xcalloc( ll2+2, sizeof( double ) );
+	ws->pf.initverticalw = xcalloc( ll1+2, sizeof( double ) );
+	ws->pf.lastverticalw = xcalloc( ll1+2, sizeof( double ) );
+	ws->pf.m = xcalloc( ll2+2, sizeof( double ) );
+	ws->pf.mp = xcalloc( ll2+2, sizeof( int ) );
+	ws->pf.ogcp1 = xcalloc( ll1+2, sizeof( double ) );
+	ws->pf.ogcp1o = xcalloc( ll1+2, sizeof( double ) );
+	ws->pf.ogcp2 = xcalloc( ll2+2, sizeof( double ) );
+	ws->pf.ogcp2o = xcalloc( ll2+2, sizeof( double ) );
+	ws->pf.fgcp1 = xcalloc( ll1+2, sizeof( double ) );
+	ws->pf.fgcp1o = xcalloc( ll1+2, sizeof( double ) );
+	ws->pf.fgcp2 = xcalloc( ll2+2, sizeof( double ) );
+	ws->pf.fgcp2o = xcalloc( ll2+2, sizeof( double ) );
+	ws->pf.cpmx1 = alloc_rows( nalphabets, ll1+2 );
+	ws->pf.cpmx2 = alloc_rows( nalphabets, ll2+2 );
+	ws->pf.gapfreq1 = xcalloc( ll1+2, sizeof( double ) );
+	ws->pf.gapfreq2 = xcalloc( ll2+2, sizeof( double ) );
+	nw = ( ll1 > ll2 ? ll1 : ll2 ) + 2;
+	ws->pf.nwork = nw;
+	ws->pf.doublework = alloc_rows( nw, nalphabets );
+	ws->pf.intwork = xcalloc( nw + 1, sizeof( int * ) );
+	for( i=0; i<nw; i++ ) ws->pf.intwork[i] = xcalloc( nalphabets+1, sizeof( int ) );
+	ws->pf.scarr = xcalloc( nalphabets, sizeof( double ) );
+	ws->pf.previousfirstlen = -1;
+	ws->pf.previousicyc = -1;
+	ws->pf.orlgth1 = ll1 - 100;
+	ws->pf.orlgth2 = ll2 - 100;
+}
+
+double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_args *a,
+                         char **seq1, char **seq2, double *eff1, double *eff2,
+                         int icyc, int jcyc, int alloclen )
+{
+	int i, j, lasti, lastj, lgth1, lgth2, resultlen, reuseprofiles, ngap1, ngap2;
+	int nalphabets = sc->nalphabets, headgp = a->headgp, tailgp = a->tailgp;
+	double wm = 0.0, wmo, g, mi;
+	double fpenalty = (double)a->penalty;
+	double fpenalty_ex = (double)a->penalty_ex;
+	double fpenalty_shift = (double)sc->penalty_shift;
+	double *currentw, *previousw, *wtmp, *m, *mjpt, *prept, *curpt;
+	int *mp, *mpjpt, *ijppt, mpi, **ijp;
+	double *ogcp1, *ogcp2, *fgcp1, *fgcp2;
+	double ***cpmx1pt, ***cpmx2pt;
+	double *gapfreq1pt, *gapfreq2pt, *ogcp1opt, *ogcp2opt, *fgcp1opt, *fgcp2opt;
+	double headgapfreq1, headgapfreq2;
+	double *fgcp2pt, *ogcp2pt, fgcp1va, ogcp1va, *gf2pt, *gf2ptpre, gf1va, gf1vapre;
+	int *warpis = NULL, *warpjs = NULL, *warpi = NULL, *warpj = NULL, *prevwarpi = NULL, *prevwarpj = NULL;
+	double *wmrecords = NULL, *prevwmrecords = NULL;
+	int warpn = 0, warpbase;
+	double curm = 0.0, *wmrecordspt = NULL, *wmrecords1pt = NULL, *prevwmrecordspt = NULL;
+	int *warpipt = NULL, *warpjpt = NULL;
+	char **mseq1, **mseq2, *mseqbuf, *gt1, *gt2, *gt1bk, *gt2bk;
+	double (*dyn)[26] = a->dyn;
+
+	lgth1 = (int)strlen( seq1[0] );
+	lgth2 = (int)strlen( seq2[0] );
+
+	if( lgth1 == 0 && lgth2 == 0 ) return 0.0;
+	if( lgth1 == 0 )
+	{
+		for( i=0; i<icyc; i++ )
+		{
+			j = lgth2;
+			seq1[i][j] = 0;
+			while( j ) seq1[i][--j] = a->gapchar;
+		}
+		return 0.0;
+	}
+	if( lgth2 == 0 )
+	{
+		for( i=0; i<jcyc; i++ )
+		{
+			j = lgth1;
+			seq2[i][j] = 0;
+			while( j ) seq2[i][--j] = a->gapchar;
+		}
+		return 0.0;
+	}
+
+	warpbase = lgth1 + lgth2;
+	if( sc->trywarp )
+	{
+		if( headgp == 0 || tailgp == 0 )
+		{
+			fprintf( stderr, "At present, headgp and tailgp must be 1 to allow shift.\n" );
+			exit( 1 );
+		}
+		wmrecords = xcalloc( lgth2+1, sizeof( double ) );
+		warpi = xcalloc( lgth2+1, sizeof( int ) );
+		warpj = xcalloc( lgth2+1, sizeof( int ) );
+		prevwmrecords = xcalloc( lgth2+1, sizeof( double ) );
+		prevwarpi = xcalloc( lgth2+1, sizeof( int ) );
+		prevwarpj = xcalloc( lgth2+1, sizeof( int ) );
+		for( i=0; i<lgth2+1; i++ ) prevwarpi[i] = -warpbase;
+		for( i=0; i<lgth2+1; i++ ) prevwarpj[i] = -warpbase;
+		for( i=0; i<lgth2+1; i++ ) warpi[i] = -warpbase;
+		for( i=0; i<lgth2+1; i++ ) warpj[i] = -warpbase;
+	}
+
+	mseq1 = xcalloc( icyc, sizeof( char * ) );
+	mseq2 = xcalloc( jcyc, sizeof( char * ) );
+	mseqbuf = xcalloc( (size_t)( icyc+jcyc ) * ( lgth1+lgth2+100 ), 1 );
+
+	grow_profile( ws, nalphabets, lgth1, lgth2 );
+
+	for( i=0; i<icyc; i++ )
+	{
+		mseq1[i] = mseqbuf + (size_t)i * ( lgth1+lgth2+100 );
+		seq1[i][lgth1] = 0;
+	}
+	for( j=0; j<jcyc; j++ )
+	{
+		mseq2[j] = mseqbuf + (size_t)( icyc+j ) * ( lgth1+lgth2+100 );
+		seq2[j][lgth2] = 0;
+	}
+
+	ijp = get_ijp( ws, ws->pf.orlgth1 + 10, ws->pf.orlgth2 + 10 );
+	m = ws->pf.m;
+	mp = ws->pf.mp;
+	ogcp1 = ws->pf.ogcp1; ogcp2 = ws->pf.ogcp2;
+	fgcp1 = ws->pf.fgcp1; fgcp2 = ws->pf.fgcp2;
+
+	if( a->calledbyfulltreebase == 1 && ws->pf.previouscall && a->firstmem >= 0 && a->firstmem == ws->pf.previousfirstmem
+	    && lgth1 == ws->pf.previousfirstlen && a->allow_reuse && icyc == ws->pf.previousicyc+1 )
+		reuseprofiles = 1;
+	else
+		reuseprofiles = 0;
+
+	if( sc->n_dis[0][sc->amino_n['-']] != 0 )
+	{
+		fprintf( stderr, "Error. n_dis[0][amino_n['-']] = %d\n", sc->n_dis[0][sc->amino_n['-']] );
+		exit( 1 );
+	}
+
+	if( a->cpmxresult && a->cache_ok )
+	{
+		if( a->sgap1 )
+		{
+			fprintf( stderr, "The combination of sgap1 and cpmxresult is not supported.\n" );
+			exit( 1 );
+		}
+		if( a->cpmxchild0 && *a->cpmxchild0 )
+		{
+			cpmx1pt = a->cpmxchild0;
+			gapfreq1pt = ( *a->cpmxchild0 )[nalphabets];
+			ogcp1opt = ( *a->cpmxchild0 )[nalphabets+1];
+			fgcp1opt = ( *a->cpmxchild0 )[nalphabets+2];
+		}
+		else
+		{
+			cpmx1pt = &ws->pf.cpmx1;
+			cpmx_calc_new( sc, seq1, *cpmx1pt, eff1, lgth1, icyc );
+			gapfreq1pt = ws->pf.gapfreq1;
+			gapcountf( gapfreq1pt, seq1, icyc, eff1, lgth1 );
+			for( i=0; i<lgth1; i++ ) gapfreq1pt[i] = 1.0 - gapfreq1pt[i];
+			ogcp1opt = ws->pf.ogcp1o;
+			fgcp1opt = ws->pf.fgcp1o;
+			st_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1 );
+			st_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1 );
+		}
+		if( a->cpmxchild1 && *a->cpmxchild1 )
+		{
+			cpmx2pt = a->cpmxchild1;
+			gapfreq2pt = ( *a->cpmxchild1 )[nalphabets];
+			ogcp2opt = ( *a->cpmxchild1 )[nalphabets+1];
+			fgcp2opt = ( *a->cpmxchild1 )[nalphabets+2];
+		}
+		else
+		{
+			cpmx2pt = &ws->pf.cpmx2;
+			cpmx_calc_new( sc, seq2, *cpmx2pt, eff2, lgth2, jcyc );
+			gapfreq2pt = ws->pf.gapfreq2;
+			gapcountf( gapfreq2pt, seq2, jcyc, eff2, lgth2 );
+			for( i=0; i<lgth2; i++ ) gapfreq2pt[i] = 1.0 - gapfreq2pt[i];
+			ogcp2opt = ws->pf.ogcp2o;
+			fgcp2opt = ws->pf.fgcp2o;
+			st_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2 );
+			st_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2 );
+		}
+		headgapfreq1 = 1.0;
+		headgapfreq2 = 1.0;
+		gapfreq1pt[lgth1] = 1.0;
+		gapfreq2pt[lgth2] = 1.0;
+	}
+	else
+	{
+		cpmx1pt = &ws->pf.cpmx1;
+		cpmx2pt = &ws->pf.cpmx2;
+		gapfreq1pt = ws->pf.gapfreq1;
+		gapfreq2pt = ws->pf.gapfreq2;
+		ogcp1opt = ws->pf.ogcp1o;
+		ogcp2opt = ws->pf.ogcp2o;
+		fgcp1opt = ws->pf.fgcp1o;
+		fgcp2opt = ws->pf.fgcp2o;
+
+		if( reuseprofiles )
+			cpmx_calc_add( sc, seq1, *cpmx1pt, eff1, lgth1, icyc );
+		else
+			cpmx_calc_new( sc, seq1, *cpmx1pt, eff1, lgth1, icyc );
+		cpmx_calc_new( sc, seq2, *cpmx2pt, eff2, lgth2, jcyc );
+
+		if( a->sgap1 )
+		{
+			new_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1, a->sgap1 );
+			new_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1, a->egap1 );
+			new_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2, a->sgap2 );
+			new_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2, a->egap2 );
+			outgapcount( &headgapfreq1, icyc, a->sgap1, eff1 );
+			outgapcount( &headgapfreq2, jcyc, a->sgap2, eff2 );
+			outgapcount( gapfreq1pt+lgth1, icyc, a->egap1, eff1 );
+			outgapcount( gapfreq2pt+lgth2, jcyc, a->egap2, eff2 );
+		}
+		else
+		{
+			if( reuseprofiles )
+			{
+				st_OpeningGapAdd( ogcp1opt, icyc, seq1, eff1, lgth1 );
+				st_FinalGapAdd( fgcp1opt, icyc, seq1, eff1, lgth1 );
+			}
+			else
+			{
+				st_OpeningGapCount( ogcp1opt, icyc, seq1, eff1, lgth1 );
+				st_FinalGapCount( fgcp1opt, icyc, seq1, eff1, lgth1 );
+			}
+			st_OpeningGapCount( ogcp2opt, jcyc, seq2, eff2, lgth2 );
+			st_FinalGapCount( fgcp2opt, jcyc, seq2, eff2, lgth2 );
+			headgapfreq1 = 0.0;
+			headgapfreq2 = 0.0;
+			gapfreq1pt[lgth1] = 0.0;
+			gapfreq2pt[lgth2] = 0.0;
+		}
+
+		if( a->legacygapcost == 0 )
+		{
+			if( reuseprofiles )
+				gapcountadd( gapfreq1pt, seq1, icyc, eff1, lgth1 );
+			else
+				gapcountf( gapfreq1pt, seq1, icyc, eff1, lgth1 );
+			gapcountf( gapfreq2pt, seq2, jcyc, eff2, lgth2 );
+			for( i=0; i<lgth1+1; i++ ) gapfreq1pt[i] = 1.0 - gapfreq1pt[i];
+			for( i=0; i<lgth2+1; i++ ) gapfreq2pt[i] = 1.0 - gapfreq2pt[i];
+			headgapfreq1 = 1.0 - headgapfreq1;
+			headgapfreq2 = 1.0 - headgapfreq2;
+		}
+		else
+		{
+			for( i=0; i<lgth1+1; i++ ) gapfreq1pt[i] = 1.0;
+			for( i=0; i<lgth2+1; i++ ) gapfreq2pt[i] = 1.0;
+			headgapfreq1 = 1.0;
+			headgapfreq2 = 1.0;
+		}
+	}
+
+	for( i=0; i<lgth1; i++ )
+	{
+		ogcp1[i] = 0.5 * ( 1.0 - ogcp1opt[i] ) * fpenalty * ( gapfreq1pt[i] );
+		fgcp1[i] = 0.5 * ( 1.0 - fgcp1opt[i] ) * fpenalty * ( gapfreq1pt[i] );
+	}
+	for( i=0; i<lgth2; i++ )
+	{
+		ogcp2[i] = 0.5 * ( 1.0 - ogcp2opt[i] ) * fpenalty * ( gapfreq2pt[i] );
+		fgcp2[i] = 0.5 * ( 1.0 - fgcp2opt[i] ) * fpenalty * ( gapfreq2pt[i] );
+	}
+
+	currentw = ws->pf.w1;
+	previousw = ws->pf.w2;
+
+	match_calc( ws, nalphabets, dyn, ws->pf.initverticalw, *cpmx2pt, *cpmx1pt, 0, lgth1, 1 );
+	match_calc( ws, nalphabets, dyn, currentw, *cpmx1pt, *cpmx2pt, 0, lgth2, 1 );
+
+	if( headgp == 1 )
+	{
+		for( i=1; i<lgth1+1; i++ )
+		{
+			ws->pf.initverticalw[i] += ( ogcp1[0] * headgapfreq2 + fgcp1[i-1] * gapfreq2pt[0] );
+			ws->pf.initverticalw[i] += fpenalty_ex * i;
+		}
+		for( j=1; j<lgth2+1; j++ )
+		{
+			currentw[j] += ( ogcp2[0] * headgapfreq1 + fgcp2[j-1] * gapfreq1pt[0] );
+			currentw[j] += fpenalty_ex * j;
+		}
+	}
+	else
+	{
+		for( i=1; i<lgth1+1; i++ )
+		{
+			ws->pf.initverticalw[i] += fpenalty * TERMGAPFAC;
+			ws->pf.initverticalw[i] += fpenalty_ex * i * TERMGAPFAC_EX;
+		}
+		for( j=1; j<lgth2+1; j++ )
+		{
+			currentw[j] += fpenalty * TERMGAPFAC;
+			currentw[j] += fpenalty_ex * j * TERMGAPFAC_EX;
+		}
+	}
+
+	for( j=1; j<lgth2+1; ++j )
+	{
+		m[j] = currentw[j-1] + ogcp1[1] * gapfreq2pt[j-1]; mp[j] = 0;
+	}
+	ws->pf.lastverticalw[0] = currentw[lgth2-1];
+
+	if( tailgp ) lasti = lgth1+1; else lasti = lgth1;
+	lastj = lgth2+1;
+
+	for( i=1; i<lasti; i++ )
+	{
+		wtmp = previousw;
+		previousw = currentw;
+		currentw = wtmp;
+
+		previousw[0] = ws->pf.initverticalw[i-1];
+		match_calc( ws, nalphabets, dyn, currentw, *cpmx1pt, *cpmx2pt, i, lgth2, 0 );
+		currentw[0] = ws->pf.initverticalw[i];
+
+		mi = previousw[0] + ogcp2[1] * gapfreq1pt[i-1]; mpi = 0;
+
+		ijppt = ijp[i] + 1;
+		mjpt = m + 1;
+		prept = previousw;
+		curpt = currentw + 1;
+		mpjpt = mp + 1;
+		fgcp2pt = fgcp2;
+		ogcp2pt = ogcp2 + 1;
+		fgcp1va = fgcp1[i-1];
+		ogcp1va = ogcp1[i];
+		gf1va = gapfreq1pt[i];
+		gf1vapre = gapfreq1pt[i-1];
+		gf2pt = gapfreq2pt+1;
+		gf2ptpre = gapfreq2pt;
+
+		if( sc->trywarp )
+		{
+			prevwmrecordspt = prevwmrecords;
+			wmrecordspt = wmrecords+1;
+			wmrecords1pt = wmrecords;
+			warpipt = warpi + 1;
+			warpjpt = warpj + 1;
+		}
+
+		for( j=1; j<lastj; j++ )
+		{
+			wm = *prept;
+			*ijppt = 0;
+
+			if( ( g = mi + *fgcp2pt * gf1va ) > wm )
+			{
+				wm = g;
+				*ijppt = -( j - mpi );
+			}
+			if( ( g = *prept + *ogcp2pt * gf1vapre ) >= mi )
+			{
+				mi = g;
+				mpi = j-1;
+			}
+			mi += fpenalty_ex;
+
+			if( ( g = *mjpt + fgcp1va * *gf2pt ) > wm )
+			{
+				wm = g;
+				*ijppt = +( i - *mpjpt );
+			}
+			if( ( g = *prept + ogcp1va * *gf2ptpre ) >= *mjpt )
+			{
+				*mjpt = g;
+				*mpjpt = i-1;
+			}
+			m[j] += fpenalty_ex;
+
+			if( sc->trywarp )
+			{
+				if( ( g = *prevwmrecordspt++ + fpenalty_shift + fpenalty_ex * ( i - prevwarpi[j-1] + j - prevwarpj[j-1] ) ) > wm )
+				{
+					if( warpn && prevwarpi[j-1] == warpis[warpn-1] && prevwarpj[j-1] == warpjs[warpn-1] )
+					{
+						*ijppt = warpbase + warpn - 1;
+					}
+					else
+					{
+						*ijppt = warpbase + warpn;
+						warpis = realloc( warpis, sizeof( int ) * ( warpn+1 ) );
+						warpjs = realloc( warpjs, sizeof( int ) * ( warpn+1 ) );
+						if( !warpis || !warpjs ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
+						warpis[warpn] = prevwarpi[j-1];
+						warpjs[warpn] = prevwarpj[j-1];
+						warpn++;
+					}
+					wm = g;
+				}
+				curm = *curpt + wm;
+				if( *wmrecords1pt > *wmrecordspt )
+				{
+					*wmrecordspt = *wmrecords1pt;
+					*warpipt = *( warpipt-1 );
+					*warpjpt = *( warpjpt-1 );
+				}
+				if( curm > *wmrecordspt )
+				{
+					*wmrecordspt = curm;
+					*warpipt = i;
+					*warpjpt = j;
+				}
+				wmrecordspt++;
+				wmrecords1pt++;
+				warpipt++;
+				warpjpt++;
+			}
+
+			*curpt++ += wm;
+			ijppt++;
+			mjpt++;
+			prept++;
+			mpjpt++;
+			fgcp2pt++;
+			ogcp2pt++;
+			gf2ptpre++;
+			gf2pt++;
+		}
+		ws->pf.lastverticalw[i] = currentw[lgth2-1];
+
+		if( sc->trywarp )
+		{
+			memcpy( prevwmrecords, wmrecords, lastj * sizeof( double ) );
+			memcpy( prevwarpi, warpi, lastj * sizeof( int ) );
+			memcpy( prevwarpj, warpj, lastj * sizeof( int ) );
+		}
+	}
+
+	if( sc->trywarp )
+	{
+		free( wmrecords );
+		free( prevwmrecords );
+		free( warpi );
+		free( warpj );
+		free( prevwarpi );
+		free( prevwarpj );
+	}
+
+	gt1bk = xcalloc( lgth1+lgth2+1, 1 );
+	gt2bk = xcalloc( lgth1+lgth2+1, 1 );
+	wmo = traceback_profile( currentw, ws->pf.lastverticalw, fpenalty, fpenalty_ex, seq1, seq2, mseq1, mseq2, ijp,
+	                         icyc, jcyc, tailgp, warpis, warpjs, warpbase, &ngap1, &ngap2, reuseprofiles,
+	                         gt1bk, gt2bk, &gt1, &gt2, a->gapchar );
+	if( !tailgp ) wm = wmo;
+
+	if( a->cpmxresult )
+	{
+		if( icyc + jcyc > 20 )
+		{
+			int limk = (int)( gt1bk + lgth1+lgth2 - gt1 );
+			double totaleff1 = 0.0, totaleff2 = 0.0;
+			int usehist1 = ( ws->pf.cpmx1 != *cpmx1pt ), usehist2 = ( ws->pf.cpmx2 != *cpmx2pt );
+			limk = (int)( ( ( limk+1000 ) / 1000 ) * 1000 );
+			for( i=0; i<icyc; i++ ) totaleff1 += eff1[i];
+			for( j=0; j<jcyc; j++ ) totaleff2 += eff2[j];
+			if( fabs( totaleff1-1.0 ) > 0.001 || fabs( totaleff2-1.0 ) > 0.001 )
+			{
+				fprintf( stderr, "totaleff1 = %f, totaleff2 = %f\n", totaleff1, totaleff2 );
+				exit( 1 );
+			}
+			totaleff1 = totaleff1 * a->orieff1 / ( a->orieff1 + a->orieff2 );
+			totaleff2 = totaleff2 * a->orieff2 / ( a->orieff1 + a->orieff2 );
+
+			*a->cpmxresult = xcalloc( nalphabets+3+1, sizeof( double * ) );
+			createcpmxresult( nalphabets, *a->cpmxresult, limk, totaleff1, totaleff2, cpmx1pt, cpmx2pt, gt1, gt2, usehist1, usehist2 );
+			creategapfreqresult( *a->cpmxresult+nalphabets, limk, totaleff1, totaleff2, gapfreq1pt, gapfreq2pt, gt1, gt2 );
+			createogresult( *a->cpmxresult+nalphabets+1, limk, totaleff1, totaleff2, ogcp1opt, ogcp2opt, gapfreq1pt, gapfreq2pt, gt1, gt2 );
+			if( usehist1 ) free( ogcp1opt );
+			if( usehist2 ) free( ogcp2opt );
+			createfgresult( *a->cpmxresult+nalphabets+2, limk, totaleff1, totaleff2, fgcp1opt, fgcp2opt, gapfreq1pt, gapfreq2pt, gt1, gt2 );
+			if( usehist1 ) free( fgcp1opt );
+			if( usehist2 ) free( fgcp2opt );
+			if( usehist1 ) free( gapfreq1pt );
+			if( usehist2 ) free( gapfreq2pt );
+		}
+		else
+			*a->cpmxresult = NULL;
+	}
+
+	free( gt1bk );
+	free( gt2bk );
+	free( warpis );
+	free( warpjs );
+
+	resultlen = (int)strlen( mseq1[0] );
+	if( alloclen < resultlen || resultlen > MAXRESULTLEN )
+	{
+		fprintf( stderr, "alloclen=%d, resultlen=%d, N=%d\n", alloclen, resultlen, MAXRESULTLEN );
+		fprintf( stderr, "LENGTH OVER!\n" );
+		exit( 1 );
+	}
+	if( ngap1 || !reuseprofiles )
+		for( i=0; i<icyc; i++ ) strcpy( seq1[i], mseq1[i] );
+	if( ngap2 || !reuseprofiles )
+		for( j=0; j<jcyc; j++ ) strcpy( seq2[j], mseq2[j] );
+
+	ws->pf.previousfirstlen = lgth1;
+	ws->pf.previousfirstmem = a->firstmem;
+	ws->pf.previousicyc = icyc;
+	ws->pf.previouscall = a->calledbyfulltreebase;
+
+	free( mseq1 );
+	free( mseq2 );
+	free( mseqbuf );
 	return wm;
 }

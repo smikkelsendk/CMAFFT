@@ -168,7 +168,7 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 		double ***cpmxchild1 = st->child[1] == -1 ? NULL : cpmxhist + st->child[1];
 		int len1 = (int)strlen( aseq[m1] ), len2 = (int)strlen( aseq[m2] );
 		int clus1, clus2, ffttry;
-		double orieff1, orieff2, dumdb = 0.0;
+		double orieff1, orieff2;
 
 		if( *alloclen < len1 + len2 )
 		{
@@ -217,7 +217,19 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 			else if( clus1 == 1 && clus2 == 1 )
 				dp_align11( ws, sc, (double (*)[26])sc->n_dis_consweight_multi, mseq1[0], mseq2[0], *alloclen, o->outgap, o->outgap, '-' );
 			else
-				A__align( dynamicmtx, sc->penalty, sc->penalty_ex, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, 0, &dumdb, NULL, NULL, NULL, NULL, NULL, 0, NULL, o->outgap, o->outgap, mem0[0], 1, cpmxchild0, cpmxchild1, cpmxhist+l, orieff1, orieff2 );
+			{
+				dp_profile_args pa;
+				dp_profile_args_default( &pa, sc, (double (*)[26])sc->n_dis_consweight_multi );
+				pa.headgp = pa.tailgp = o->outgap;
+				pa.firstmem = mem0[0];
+				pa.calledbyfulltreebase = 1;
+				pa.cpmxchild0 = cpmxchild0;
+				pa.cpmxchild1 = cpmxchild1;
+				pa.cpmxresult = cpmxhist + l;
+				pa.orieff1 = orieff1;
+				pa.orieff2 = orieff2;
+				dp_align_profile( ws, sc, &pa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen );
+			}
 		}
 		nlen[m1] = 0.5 * ( nlen[m1] + nlen[m2] );
 	}

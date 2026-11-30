@@ -1,3 +1,4 @@
+SHELL   = /bin/bash
 # cmafft: single-binary MAFFT
 #
 # -ffp-contract=off keeps floating point results independent of the target
@@ -50,12 +51,16 @@ $(BUILD)/unit/diff_align11: tests/unit/diff_align11.c $(UPOBJ) $(BUILD)/obj/scor
 	@mkdir -p $(dir $@)
 	$(CC) -std=gnu99 -ffp-contract=off -w -Denablemultithread -I$(UPSTREAM) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
+$(BUILD)/unit/diff_profile: tests/unit/diff_profile.c $(UPOBJ) $(BUILD)/obj/scoring.o $(BUILD)/obj/matrices.o $(BUILD)/obj/dpalign.o
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu99 -ffp-contract=off -w -Denablemultithread -I$(UPSTREAM) $(CFLAGS) -o $@ $^ $(LDLIBS)
+
 $(BUILD)/unit/diff_scoring: tests/unit/diff_scoring.c $(UPOBJ) $(BUILD)/obj/scoring.o $(BUILD)/obj/matrices.o
 	@mkdir -p $(dir $@)
 	$(CC) -std=gnu99 -ffp-contract=off -w -Denablemultithread -I$(UPSTREAM) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 unit: $(UNIT)
-	@for t in $(UNIT); do $$t 2>/dev/null | tail -1 || exit 1; done
+	@for t in $(UNIT); do $$t 2>/dev/null | tail -1; [ $${PIPESTATUS[0]} = 0 ] || exit 1; done
 
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/cmafft
