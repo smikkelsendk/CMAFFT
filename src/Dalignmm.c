@@ -658,41 +658,6 @@ static void fillgaplen( Gaplen **mtx, int l )
 	}
 }
 
-static int gapvariety( int n, int l, char **seq )
-{
-	int i, j, gl, *known, nknown, val;
-	known = calloc( l+1, sizeof( int ) );
-//	for( i=0; i<n; i++ ) reporterr( "seq[%d] = %s\n", i, seq[i] );
-
-	val = 0;
-	for( j=0; j<=l; j++ )
-	{
-		for( i=0; i<j; i++ ) known[i] = 0;
-		nknown = 0;
-		for( i=0; i<n; i++ )
-		{
-			if( seq[i][j] == '-' ) continue;
-
-			gl = strralpha( seq[i]+j, seq[i] );
-//			reporterr( "gl = %d\n", gl );
-			if( gl > 0 )
-			{
-				if( known[gl] )
-				{
-					;
-				}
-				else
-				{
-					nknown++;
-				}
-			}
-		}
-		val += nknown;
-	}
-	free( known );
-
-	return( val );
-}
 
 
 static void gaplencount( int n, int l, Gaplen **mtx, char **seq, double *eff )
@@ -2238,27 +2203,6 @@ double D__align( double **n_dynamicmtx, char **seq1, char **seq2, double *eff1, 
 }
 
 
-double D__align_ls( double **n_dynamicmtx, char **seq1, char **seq2, double *eff1, double *eff2, int icyc, int jcyc, int alloclen, int constraint, double *impmatch, char *sgap1, char *sgap2, char *egap1, char *egap2, int *chudanpt, int chudanref, int *chudanres, int headgp, int tailgp )
-{
-	int v1, v2;
-	double val;
-
-	v1 = gapvariety( icyc, strlen( seq1[0] ), seq1 );
-	v2 = gapvariety( jcyc, strlen( seq2[0] ), seq2 );
-
-//	reporterr( "\nicyc,jcyc = %d,%d\n", icyc, jcyc );
-	reporterr( " v1,v2 = %d,%d\n", v1, v2 );
-
-	if( v1 >= v2 )
-	{
-		val = D__align( n_dynamicmtx, seq1, seq2, eff1, eff2, icyc, jcyc, alloclen, constraint, impmatch, sgap1, sgap2, egap1, egap2, chudanpt, chudanref, chudanres, headgp, tailgp );
-	}
-	else
-	{
-		val = D__align( n_dynamicmtx, seq2, seq1, eff2, eff1, jcyc, icyc, alloclen, constraint, impmatch, sgap2, sgap1, egap2, egap1, chudanpt, chudanref, chudanres, headgp, tailgp );
-	}
-	return val;
-}
 
 
 

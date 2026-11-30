@@ -100,37 +100,6 @@ void MScpmx_calc_new( char **seq, double **cpmx, double *eff, int lgth, int clus
 
 
 
-int fastconjuction_noname( int *memlist, char **seq, char **aseq, double *peff, double *eff, char *d, double mineff, double *oritotal  )
-{
-	int m, k, dln;
-	char b[B];
-	double total;
-
-
-	total = 0.0;
-	d[0] = 0;
-	dln = 0;
-	for( k=0; *memlist!=-1; memlist++, k++ )
-	{
-		m = *memlist;
-		dln += sprintf( b, " %d", m+1 ); 
-		if( dln < 100 ) strcat( d, b );
-		aseq[k] = seq[m];
-		if( eff[m] < mineff )
-			peff[k] = mineff;
-		else
-			peff[k] = eff[m];
-
-		total += peff[k];
-	}
-	if( oritotal ) *oritotal = total;
-	for( m=0; m<k; m++ )
-	{
-//		fprintf( stderr, "Apr17   peff[%d] = %20.10f\n", m, peff[m] );
-		peff[m] /= total;
-	}
-	return( k );
-}
 
 
 

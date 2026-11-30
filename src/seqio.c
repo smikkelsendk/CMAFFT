@@ -150,28 +150,6 @@ void seqset_free( seqset *s )
 	s->name = s->seq = NULL;
 }
 
-int seqset_parse_casepreserve( seqset *s, const char *text, size_t len )
-{
-	int i;
-	if( seqset_parse_raw( s, text, len ) ) return -1;
-	for( i=0; i<s->n; i++ )
-	{
-		char *q = s->seq[i];
-		size_t k, n;
-		for( k=n=0; q[k]; k++ )
-		{
-			unsigned char c = (unsigned char)q[k];
-			if( c == '=' || c == '<' || c == '>' )
-			{
-				fprintf( stderr, "\nCharacters '= < >' can be used only in the title lines in the --anysymbol or --text mode.\n\n" );
-				return -1;
-			}
-			if( c != 0x0a && c != 0x20 && c != 0x0d ) q[n++] = (char)c;
-		}
-		q[n] = 0;
-	}
-	return 0;
-}
 
 /* f2cl decides nucleotide vs. protein from the aligned output itself. */
 static int looks_like_nucleotide( const seqset *s )

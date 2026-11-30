@@ -55,37 +55,6 @@ void scoring_export_legacy( const scoring *s )
 	strcpy( modelname, s->modelname );
 }
 
-void legacy_constants( int nseq, char **seq )
-{
-	scoring s;
-	scoring_opts o;
-
-	if( nblosum < 0 ) ErrorExit( "user-defined and extended matrices are not supported yet" );
-	scoring_opts_default( &o );
-	o.seqtype = (char)dorp;
-	o.model = ( scoremtx == 1 ) ? SCORING_BLOSUM : ( TMorJTT == TM ) ? SCORING_TM : SCORING_JTT;
-	o.nblosum = nblosum;
-	o.pamN = pamN;
-	o.kimuraR = kimuraR;
-	o.fmodel = fmodel;
-	o.nwildcard = nwildcard;
-	o.ppenalty = ppenalty;
-	o.ppenalty_dist = ppenalty_dist;
-	o.ppenalty_ex = ppenalty_ex;
-	o.poffset = poffset;
-	o.ppenalty_OP = ppenalty_OP;
-	o.ppenalty_EX = ppenalty_EX;
-	o.RNAppenalty = RNAppenalty;
-	o.RNAppenalty_ex = RNAppenalty_ex;
-	o.RNApthr = RNApthr;
-	o.penalty_shift_factor = penalty_shift_factor;
-	o.consweight_multi = consweight_multi;
-	o.fftscore = fftscore;
-	o.fftThreshold = fftThreshold;
-	o.fftWinSize = fftWinSize;
-	if( scoring_init( &s, &o, nseq, seq ) ) exit( 1 );
-	scoring_export_legacy( &s );
-}
 
 extern void arguments( int argc, char *argv[] );  /* disttbfast.c */
 

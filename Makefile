@@ -14,8 +14,6 @@ LDLIBS  = -lm -lpthread
 
 BUILD   = build
 SRC     = $(wildcard src/*.c)
-# JTT.c and blosum.c are #included by constants.c
-SRC    := $(filter-out src/JTT.c src/blosum.c,$(SRC))
 OBJ     = $(SRC:src/%.c=$(BUILD)/obj/%.o)
 
 all: $(BUILD)/cmafft
@@ -37,11 +35,20 @@ test: $(BUILD)/cmafft
 test-all: $(BUILD)/cmafft
 	tests/run_tests.sh $(BUILD)/cmafft
 
-# differential tests: new modules vs. legacy code, linked together
-UNIT    = $(patsubst tests/unit/%.c,$(BUILD)/unit/%,$(wildcard tests/unit/*.c))
-$(BUILD)/unit/%: tests/unit/%.c $(OBJ)
+# Differential tests: new modules vs. the pristine upstream code in
+# mafft-upstream/core (built here with upstream's own flags).
+UPSTREAM = mafft-upstream/core
+UPOBJ   = $(patsubst %,$(BUILD)/upstream/%.o,mtxutl io mltaln9 tddis constants partSalignmm Lalignmm rna \
+          Salignmm Dalignmm Falign Falign_localhom Galign11 Lalign11 genalign11 SAalignmm MSalignmm \
+          defs fft fftFunctions addfunctions)
+$(BUILD)/upstream/%.o: $(UPSTREAM)/%.c
 	@mkdir -p $(dir $@)
-	$(CC) -std=gnu99 -ffp-contract=off -w $(CFLAGS) -o $@ $< $(filter-out $(BUILD)/obj/cli.o,$(OBJ)) $(LDLIBS)
+	$(CC) -O3 -std=c99 -Denablemultithread -w -c -o $@ $<
+
+UNIT    = $(patsubst tests/unit/%.c,$(BUILD)/unit/%,$(wildcard tests/unit/*.c))
+$(BUILD)/unit/diff_scoring: tests/unit/diff_scoring.c $(UPOBJ) $(BUILD)/obj/scoring.o $(BUILD)/obj/matrices.o
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu99 -ffp-contract=off -w -I$(UPSTREAM) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 unit: $(UNIT)
 	@for t in $(UNIT); do $$t 2>/dev/null | tail -1 || exit 1; done

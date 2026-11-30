@@ -1,6 +1,6 @@
 /* Differential test: new scoring_init() vs. legacy constants().
  * Links against the legacy objects; every table and penalty must match. */
-#include "../../src/mltaln.h"
+#include "mltaln.h"   /* upstream header (-I mafft-upstream/core) */
 #include "../../src/scoring.h"
 
 static char *test_seqs_p[] = { "MKTAYIAKQRQISFVKSHFSRQ", "MKTWYIAKQRQISFVKSHFSRQLEE", "ACDEFGHIKLMNPQRSTVWYX", NULL };

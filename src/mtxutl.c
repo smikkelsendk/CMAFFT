@@ -4,31 +4,7 @@
 #include <string.h>
 #include "mtxutl.h"
 
-void MtxuntDouble( double **mtx, int n )
-{
-    int i, j;
-    for( i=0; i<n; i++ ) for( j=0; j<n; j++ ) mtx[i][j] = 0.0;
-    for( i=0; i<n; i++ ) mtx[i][i] = 1.0;
-}
 
-void MtxmltDouble( double **mtx1, double **mtx2, int n )
-{
-    int i, j, k;
-    double s, *tmp;
-
-	tmp = (double *)calloc( n, sizeof( double ) );
-    for( i=0; i<n; i++ ) 
-    {
-        for( k=0; k<n; k++ ) tmp[k] = mtx1[i][k];
-        for( j=0; j<n; j++ ) 
-        {
-            s = 0.0;
-            for( k=0; k<n; k++ ) s += tmp[k] * mtx2[k][j];
-            mtx1[i][j] = s;
-        }
-    }
-	free( tmp );
-}
 
 char *AllocateCharVec( int l1 )
 {
@@ -43,18 +19,6 @@ char *AllocateCharVec( int l1 )
 	return( cvec );
 }
 	
-void ReallocateCharMtx( char **mtx, int l1, int l2 )
-{
-	int i;
-	for( i=0; i<l1; i++ ) 
-	{
-		mtx[i] = (char *)realloc( mtx[i], (l2+1) * sizeof( char ) );
-		if( mtx[i] == NULL )
-		{
-			fprintf( stderr, "Cannot reallocate %d x %d character matrix.\n", l1, l2 );
-		}
-	}
-} 
 
 char **AllocateCharMtx( int l1, int l2 )
 {
@@ -112,29 +76,6 @@ void FreeFloatVec( double *vec )
 	free( (char *)vec );
 }
 
-double **AllocateFloatHalfMtx( int ll1 )
-{
-	double **mtx;
-	int i;
-
-	mtx = (double **)calloc( (unsigned int)ll1+1, sizeof( double * ) );
-	if( mtx == NULL )
-	{
-		fprintf( stderr, "Allocation error ( %d fload halfmtx )\n", ll1 );
-		exit( 1 );
-	}
-	for( i=0; i<ll1; i++ )
-	{
-		mtx[i] = (double *)calloc( ll1-i, sizeof( double ) );
-		if( !mtx[i] )
-		{
-			fprintf( stderr, "Allocation error( %d doublehalfmtx )\n", ll1 );
-			exit( 1 );
-		}
-	}
-	mtx[ll1] = NULL;
-	return( mtx );
-}
 
 double **AllocateFloatMtx( int ll1, int ll2 )
 {
@@ -163,16 +104,6 @@ double **AllocateFloatMtx( int ll1, int ll2 )
 	return( mtx );
 }
 
-void FreeFloatHalfMtx( double **mtx, int n )
-{
-	int i;
-
-	for( i=0; i<n; i++ ) 
-	{
-		if( mtx[i] ) FreeFloatVec( mtx[i] ); mtx[i] = NULL;
-	}
-	free( mtx );
-}
 void FreeFloatMtx( double **mtx )
 {
 	int i;
@@ -245,27 +176,6 @@ void FreeIntMtx( int **mtx )
 }
 */
 
-char ***AllocateCharCub( int ll1, int ll2, int  ll3 )
-{
-	int i;
-	char ***cub;
-
-	cub = (char ***)calloc( ll1+1, sizeof( char ** ) );
-	if( !cub ) 
-	{
-		fprintf( stderr, "Allocation error( %d x %d x %d char cube\n", ll1, ll2, ll3 );
-		exit( 1 );
-	}
-	if( ll2 )
-	{
-		for( i=0; i<ll1; i++ ) 
-		{
-			cub[i] = AllocateCharMtx( ll2, ll3 );
-		}
-	}
-	cub[ll1] = NULL;
-	return( cub );
-}
 
 
 void freeintmtx( int **mtx, int ll1 )
