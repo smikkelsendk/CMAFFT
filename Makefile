@@ -7,7 +7,7 @@ CC      ?= gcc
 CFLAGS  ?= -O3
 # Upstream-derived files are built without extra warnings until they are
 # refactored; new modules are built with -Wall -Wextra.
-LEGACY  = $(filter-out src/cli.c src/seqio.c,$(SRC))
+NEW     = cli seqio scoring matrices
 MYCFLAGS = -std=c99 -ffp-contract=off $(CFLAGS)
 NEWFLAGS = -std=gnu99 -ffp-contract=off -Wall -Wextra $(CFLAGS)
 LDLIBS  = -lm -lpthread
@@ -27,7 +27,7 @@ $(BUILD)/obj/%.o: src/%.c src/*.h
 	@mkdir -p $(dir $@)
 	$(CC) $(MYCFLAGS) -c -o $@ $<
 
-$(BUILD)/obj/cli.o $(BUILD)/obj/seqio.o: $(BUILD)/obj/%.o: src/%.c src/seqio.h
+$(NEW:%=$(BUILD)/obj/%.o): $(BUILD)/obj/%.o: src/%.c src/*.h
 	@mkdir -p $(dir $@)
 	$(CC) $(NEWFLAGS) -c -o $@ $<
 
@@ -37,7 +37,16 @@ test: $(BUILD)/cmafft
 test-all: $(BUILD)/cmafft
 	tests/run_tests.sh $(BUILD)/cmafft
 
+# differential tests: new modules vs. legacy code, linked together
+UNIT    = $(patsubst tests/unit/%.c,$(BUILD)/unit/%,$(wildcard tests/unit/*.c))
+$(BUILD)/unit/%: tests/unit/%.c $(OBJ)
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu99 -ffp-contract=off -w $(CFLAGS) -o $@ $< $(filter-out $(BUILD)/obj/cli.o,$(OBJ)) $(LDLIBS)
+
+unit: $(UNIT)
+	@for t in $(UNIT); do $$t 2>/dev/null | tail -1 || exit 1; done
+
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/cmafft
 
-.PHONY: all test test-all clean
+.PHONY: all test test-all unit clean

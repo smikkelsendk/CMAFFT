@@ -1,4 +1,5 @@
 #include "mltaln.h"
+#include "legacy_bridge.h"
 
 /* cmafft phase 1: in-process I/O in place of stdin/stdout/'order' file. */
 static FILE *dtf_in = NULL, *dtf_out = NULL;
@@ -2291,7 +2292,7 @@ int disttbfast( int ngui, int lgui, char **namegui, char **seqgui, int argc, cha
 		free( tmpseq );
 	}
 
-	constants( njob, seq );
+	legacy_constants( njob, seq );
 
 
 
