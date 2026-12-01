@@ -1,4 +1,4 @@
-# Handover note (2026-12-01, M9 done; all planned milestones done)
+# Handover note (2026-12-01, M10 in progress: more options)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -282,12 +282,20 @@ pushed.
 
 ## Next
 
-M9 is done (gate: see "M9 result" in PLAN.md).  All milestones in PLAN.md
-are done; nothing is pushed.  Candidates, none decided with the user:
-- the unsupported options listed under "State" (`--merge`, `--seed`,
+M10 (agreed with the user 2026-12-01), in this order, each with
+regression cases, a fuzz option set and `make quick`; gate at the end:
+1. `--merge` (subalignment table; `-H` in disttbfast/tbfast/dvtditr);
+2. `--large` with `--add`;
+3. `--auto` on >= 200000 sequences;
+4. `--unalignlevel` / `--allowshift`.
+The order is a judgement of how much each is used (no usage data).
+
+## Other candidates (not decided)
+
+- the remaining unsupported options listed under "State" (`--seed`,
   `--addprofile`/`--addtotop`/`--addtoroot`, `--compactmapout`,
-  `--unalignlevel`/`--allowshift`, `--fastaparttree`, `--memsave`,
-  `--text`, `--weighti`, `--auto` on >= 200000 sequences, ...);
+  `--fastaparttree`, `--memsave`, `--text`, `--weighti`, ...);
+  likely use: `--addprofile` > `--seed` > the rest;
 - memory with many threads: refinement capped at 4 threads by default
   (`--threadit`, upstream min(N, 8)); the pairwise stage still grows
   ~9 MiB per thread; a memory-aware `--memsave`-like thread policy was
