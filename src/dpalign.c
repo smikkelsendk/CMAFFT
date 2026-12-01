@@ -5,6 +5,9 @@
  *
  * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
  */
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 #include "dpalign.h"
 #include "dpalign_ws.h"
 
@@ -710,30 +713,72 @@ void dpu_new_FinalGapCount( double *fgcp, int clus, char **seq, const double *ef
 /* match[j] = score of column i1 of profile 1 against column j of profile 2.
  *
  * Upstream sums scarr[l] * cpmx2[l][j] over the non-zero cpmx2[l][j] only,
- * in increasing l (tables built when initialize is set).  Summing over all
- * l in the same order gives the same doubles: the skipped products are
- * +-0, which leave a finite sum unchanged (and the sum, starting at +0 and
- * adding non-zero terms, is never -0).  Summed this way the loop over j
- * vectorises, each j keeping upstream's order of additions. */
-static void match_calc( dp_workspace *ws, int nalphabets, double (*dyn)[26], double *match,
-                        double **cpmx1, double **cpmx2, int i1, int lgth2, int initialize )
+ * in increasing l (tables built when initialize is set), with
+ * scarr[l] = sum over all j of dyn[j][l] * cpmx1[j][i1].  Leaving out
+ * terms that are +-0 gives the same doubles: a sum that starts at +0 and
+ * gets +-0 added stays +0, a non-zero sum is unchanged, so no +-0 term
+ * can matter.  Here the sums run over rows1 / rows2, the rows of each
+ * profile that have any non-zero entry (prof_rows; for DNA ~4 of the 26),
+ * in increasing order; every row left out contributes only +-0 terms.
+ * Summed over whole rows the loop over j vectorises, each j keeping
+ * upstream's order of additions. */
+static int prof_rows( double **cpmx, int nalphabets, int len, int *rows )
 {
-	int j, l;
-	double *scarr = ws->pf.scarr;
-	(void)initialize;
-
+	int l, j, n = 0;
 	for( l=0; l<nalphabets; l++ )
 	{
-		scarr[l] = 0.0;
-		for( j=0; j<nalphabets; j++ )
-			scarr[l] += dyn[j][l] * cpmx1[j][i1];
+		const double *c = cpmx[l];
+		for( j=0; j<len; j++ ) if( c[j] != 0.0 ) break;
+		if( j < len ) rows[n++] = l;
 	}
-	for( j=0; j<lgth2; j++ ) match[j] = 0.0;
-	for( l=0; l<nalphabets; l++ )
+	return n;
+}
+
+/* a > b ? a : b, branch-free: maxsd returns its second operand unless the
+ * first is greater (also for +-0 and NaN), exactly the ternary */
+static inline double sel_gt( double a, double b )
+{
+#ifdef __SSE2__
+	return _mm_cvtsd_f64( _mm_max_sd( _mm_set_sd( a ), _mm_set_sd( b ) ) );
+#else
+	return a > b ? a : b;
+#endif
+}
+
+#define MC_BLOCK 16
+__attribute__(( target_clones( "avx2", "default" ) ))
+static void match_calc( dp_workspace *ws, double (*dyn)[26], double *match,
+                        double **cpmx1, const int *rows1, int n1,
+                        double **cpmx2, const int *rows2, int n2, int i1, int lgth2 )
+{
+	int j, a, b;
+	double *scarr = ws->pf.scarr;
+
+	for( b=0; b<n2; b++ )
 	{
-		const double s = scarr[l], *restrict c = cpmx2[l];
-		double *restrict m = match;
-		for( j=0; j<lgth2; j++ ) m[j] += s * c[j];
+		const int l = rows2[b];
+		double s = 0.0;
+		for( a=0; a<n1; a++ ) s += dyn[rows1[a]][l] * cpmx1[rows1[a]][i1];
+		scarr[b] = s;
+	}
+	/* blocks of MC_BLOCK columns stay in registers across all the rows */
+	for( j=0; j+MC_BLOCK<=lgth2; j+=MC_BLOCK )
+	{
+		double acc[MC_BLOCK];
+		int k;
+		for( k=0; k<MC_BLOCK; k++ ) acc[k] = 0.0;
+		for( b=0; b<n2; b++ )
+		{
+			const double s = scarr[b], *c = cpmx2[rows2[b]] + j;
+			for( k=0; k<MC_BLOCK; k++ ) acc[k] += s * c[k];
+		}
+		for( k=0; k<MC_BLOCK; k++ ) match[j+k] = acc[k];
+	}
+	for( ; j<lgth2; j++ )
+	{
+		double acc = 0.0;
+		for( b=0; b<n2; b++ ) acc += scarr[b] * cpmx2[rows2[b]][j];
+		match[j] = acc;
 	}
 }
 
@@ -1189,6 +1234,8 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 {
 	int i, j, lasti, lastj, lgth1, lgth2, resultlen, reuseprofiles, ngap1, ngap2;
 	int nalphabets = sc->nalphabets, headgp = a->headgp, tailgp = a->tailgp;
+	int rows1[26], rows2[26], nrows1, nrows2;
+	const int trywarp = sc->trywarp;
 	double wm = 0.0, wmo, g, mi;
 	double fpenalty = (double)a->penalty;
 	double fpenalty_ex = (double)a->penalty_ex;
@@ -1421,10 +1468,12 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 	currentw = ws->pf.w1;
 	previousw = ws->pf.w2;
 
-	match_calc( ws, nalphabets, dyn, ws->pf.initverticalw, *cpmx2pt, *cpmx1pt, 0, lgth1, 1 );
+	nrows1 = prof_rows( *cpmx1pt, nalphabets, lgth1+1, rows1 );   /* row i = lgth1 reads column lgth1 */
+	nrows2 = prof_rows( *cpmx2pt, nalphabets, lgth2, rows2 );
+	match_calc( ws, dyn, ws->pf.initverticalw, *cpmx2pt, rows2, nrows2, *cpmx1pt, rows1, nrows1, 0, lgth1 );
 	if( a->imp )   /* imp_match_out_vead_tate */
 		for( i=0; i<lgth1; i++ ) ws->pf.initverticalw[i] += a->imp[i][0];
-	match_calc( ws, nalphabets, dyn, currentw, *cpmx1pt, *cpmx2pt, 0, lgth2, 1 );
+	match_calc( ws, dyn, currentw, *cpmx1pt, rows1, nrows1, *cpmx2pt, rows2, nrows2, 0, lgth2 );
 	if( a->imp )   /* imp_match_out_vead */
 		for( j=0; j<lgth2; j++ ) currentw[j] += a->imp[0][j];
 
@@ -1471,7 +1520,7 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 		currentw = wtmp;
 
 		previousw[0] = ws->pf.initverticalw[i-1];
-		match_calc( ws, nalphabets, dyn, currentw, *cpmx1pt, *cpmx2pt, i, lgth2, 0 );
+		match_calc( ws, dyn, currentw, *cpmx1pt, rows1, nrows1, *cpmx2pt, rows2, nrows2, i, lgth2 );
 		if( a->imp )
 		{
 			const double *pt = a->imp[i];
@@ -1505,6 +1554,42 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 			warpjpt = warpj + 1;
 		}
 
+		if( !trywarp )
+		{
+			/* the loop below without warp, indexed and with branch-free
+			 * selects (the same comparisons, so the same ties) */
+			const double *restrict prev = previousw;
+			double *restrict cur = currentw, *restrict mm = m;
+			int *restrict mpp = mp, *restrict ijpi = ijp[i];
+			const double *restrict gf2 = gapfreq2pt;
+			const double ex = fpenalty_ex;
+			double mi_ = mi, w = 0.0;
+			int mpi_ = mpi;
+			for( j=1; j<lastj; j++ )
+			{
+				const double pv = prev[j-1];
+				double mj = mm[j];
+				int ij, mpj = mpp[j], k;
+				/* k = -(condition): all ones or zero.  The double selects
+				 * keep upstream's ties: g > w ? g : w is sel_gt( g, w ),
+				 * g >= y ? g : y is sel_gt( y, g ) (the same for non-NaN,
+				 * also for +-0) */
+				g = mi_ + fgcp2[j-1] * gf1va;
+				k = -( g > pv );   ij = -( j - mpi_ ) & k;          w = sel_gt( g, pv );
+				g = pv + ogcp2[j] * gf1vapre;
+				k = -( g >= mi_ ); mpi_ = ( ( j-1 ) & k ) | ( mpi_ & ~k ); mi_ = sel_gt( mi_, g );
+				mi_ += ex;
+				g = mj + fgcp1va * gf2[j];
+				k = -( g > w );    ij = ( ( i - mpj ) & k ) | ( ij & ~k ); w = sel_gt( g, w );
+				g = pv + ogcp1va * gf2[j-1];
+				k = -( g >= mj );  mpp[j] = ( ( i-1 ) & k ) | ( mpj & ~k ); mj = sel_gt( mj, g );
+				mm[j] = mj + ex;
+				ijpi[j] = ij;
+				cur[j] += w;
+			}
+			mi = mi_; mpi = mpi_; wm = w;
+		}
+		else
 		for( j=1; j<lastj; j++ )
 		{
 			wm = *prept;
@@ -1751,6 +1836,7 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 {
 	int i, j, lasti, lastj, lgth1, lgth2, resultlen, mpi, *mp, *mpjpt, *ijppt, **ijp;
 	int nalphabets = sc->nalphabets;
+	int rows1[26], rows2[26], nrows1, nrows2;
 	double wm = 0.0, g, mi, *m, *currentw, *previousw, *wtmp, *mjpt, *prept, *curpt;
 	double fpenalty = (double)a->penalty;
 	double *ogcp1, *ogcp2, *fgcp1, *fgcp2, *gapfreq1, *gapfreq2, headgapfreq1, headgapfreq2;
@@ -1858,10 +1944,12 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 	currentw = ws->pf.w1;
 	previousw = ws->pf.w2;
 
-	match_calc( ws, nalphabets, dyn, initverticalw, cpmx2, cpmx1, 0, lgth1, 1 );
+	nrows1 = prof_rows( cpmx1, nalphabets, lgth1+1, rows1 );
+	nrows2 = prof_rows( cpmx2, nalphabets, lgth2, rows2 );
+	match_calc( ws, dyn, initverticalw, cpmx2, rows2, nrows2, cpmx1, rows1, nrows1, 0, lgth1 );
 	for( i=0; i<lgth1; i++ )   /* part_imp_match_out_vead_tate_gapmap */
 		initverticalw[i] += imp[start1+gapmap1[i]][gapmap2[0]+start2];
-	match_calc( ws, nalphabets, dyn, currentw, cpmx1, cpmx2, 0, lgth2, 1 );
+	match_calc( ws, dyn, currentw, cpmx1, rows1, nrows1, cpmx2, rows2, nrows2, 0, lgth2 );
 	for( j=0; j<lgth2; j++ )   /* part_imp_match_out_vead_gapmap */
 		currentw[j] += imp[gapmap1[0]+start1][start2+gapmap2[j]];
 
@@ -1886,7 +1974,7 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 		currentw = wtmp;
 		previousw[0] = initverticalw[i-1];
 
-		match_calc( ws, nalphabets, dyn, currentw, cpmx1, cpmx2, i, lgth2, 0 );
+		match_calc( ws, dyn, currentw, cpmx1, rows1, nrows1, cpmx2, rows2, nrows2, i, lgth2 );
 		{
 			const double *row = imp[gapmap1[i]+start1];
 			for( j=0; j<lgth2; j++ ) currentw[j] += row[start2+gapmap2[j]];
