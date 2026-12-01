@@ -36,6 +36,9 @@ void tbfast_opts_default( tbfast_opts *o )
 	o->legacygapcost = 0;
 	o->outputhat23 = 0;
 	o->nthreads = 0;
+	o->noalign = 0;
+	o->treenames = NULL;
+	o->newick = NULL;
 }
 
 /* fastconjuction_noname */
@@ -321,6 +324,11 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	guide_tree_cluster( nseq, dist, o->sueff, steps );
 	fprintf( stderr, "\ndone.\n\n" );
 	halfmtx_free( dist, nseq );
+	if( o->newick )
+	{
+		free( *o->newick );
+		*o->newick = guide_tree_newick( nseq, steps, o->treenames );
+	}
 
 	guide_tree_leaf_order( nseq, steps, order );
 	if( o->noalign )

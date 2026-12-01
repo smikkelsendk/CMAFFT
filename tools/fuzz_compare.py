@@ -83,8 +83,13 @@ OPTION_SETS["m8large"] = OPTION_SETS["m1"] + [
 OPTION_SETS["m8retree"] = OPTION_SETS["m3"] + [
     ["--localpair"], ["--globalpair"], ["--genafpair"], ["--large"], ["--auto"],
     ["--maxiterate", "2"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"], ["--reorder"]]
+# M8: --treeout (the .tree file is compared) with the strategies that support it
+OPTION_SETS["m8treeout"] = OPTION_SETS["m3"] + [
+    ["--localpair"], ["--globalpair"], ["--genafpair"], ["--large"], ["--auto"], ["--retree", "0"],
+    ["--maxiterate", "2"], ["--maxiterate", "1000"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m8treeout": [["--treeout"]],
     "m8retree": [["--retree", "0"]],
     "m8large": [["--large"], ["--memsavetree"]],
     "m5": [["--parttree"], ["--parttree"], ["--dpparttree"]],
@@ -149,8 +154,10 @@ def make_input(rng, optset="m1"):
         if optset in ("m4any", "m4auto") and rng.random() < 0.3:  # unusual symbols
             s = "".join(rng.choice(ODD) if rng.random() < 0.03 else c for c in s)
         name = f"s{i} random title {rng.randint(0, 999)}"
-        if (optset.startswith("m4") or optset == "m5") and rng.random() < 0.05:
+        if (optset.startswith("m4") or optset in ("m5", "m8treeout")) and rng.random() < 0.05:
             name = "long" * rng.randint(60, 70)
+        if optset == "m8treeout" and rng.random() < 0.3:  # characters the tree labels filter
+            name = "".join(rng.choice("ab_Z9/=-{}();:,. |[]'*_oe_") for _ in range(rng.randint(1, 30)))
         width = rng.choice([60, 70, 1000])
         out.append(">" + name + "\n" + "\n".join(s[j:j + width] for j in range(0, len(s), width)) + "\n")
     return "".join(out)
@@ -192,11 +199,19 @@ def make_add_input(rng):
 
 
 def run(cmd):
+    """(status, stdout); a <input>.tree file (--treeout) is appended to
+    stdout and removed, so it is compared (and cached) too."""
+    tree = cmd[-1] + ".tree"
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         return "timeout", b""
-    return p.returncode, p.stdout
+    out = p.stdout
+    if os.path.exists(tree):
+        with open(tree, "rb") as f:
+            out += b"\n==TREE==\n" + f.read()
+        os.remove(tree)
+    return p.returncode, out
 
 
 def ref_run(opts, text, addtext, cmd):

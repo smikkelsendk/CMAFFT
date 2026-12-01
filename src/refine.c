@@ -65,6 +65,8 @@ void refine_opts_default( refine_opts *o )
 	o->nadd = 0;
 	o->bunkatsu = 1;
 	o->nthreads = 0;
+	o->treenames = NULL;
+	o->newick = NULL;
 }
 
 /* ---- dndpre ------------------------------------------------------------ */
@@ -983,6 +985,11 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 	steps = xcalloc( nseq, sizeof( guide_step ) );
 	guide_tree_cluster( nseq, dist, o->sueff, steps );
 	halfmtx_free( dist, nseq );
+	if( o->newick )
+	{
+		free( *o->newick );
+		*o->newick = guide_tree_newick( nseq, steps, o->treenames );
+	}
 	rtree_build( &t, nseq, steps );
 	c.t = &t;
 

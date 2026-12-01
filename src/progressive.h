@@ -21,6 +21,8 @@ typedef struct {
 	int nthreads;       /* -C N: threads for the distances (0 = none, < 0 = one
 	                       per CPU); output does not depend on it */
 	int nthreadstb;     /* -C N-M: threads for the progressive tree (M) */
+	char *const *treenames; /* --treeout (-t): titles of the sequences; */
+	char **newick;          /* then *newick receives the last guide tree (infile.tree) */
 	int noalign;        /* -T (--retree 0): stop after the first guide tree;
 	                       *aln = NULL, *order set */
 	int compact;        /* "very compact" guide tree (--large, --auto on

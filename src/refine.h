@@ -25,6 +25,8 @@ typedef struct {
 	int bunkatsu;           /* 0 (-B): no conserved-block segments */
 	int nthreads;           /* trials run speculatively in parallel (parallel.h);
 	                           output does not depend on it */
+	char *const *treenames; /* titles; with newick != NULL, *newick receives */
+	char **newick;          /* dvtditr's guide tree (it always writes infile.tree) */
 } refine_opts;
 
 void refine_opts_default( refine_opts *o );

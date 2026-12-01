@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #define GETA3 0.001
 
@@ -413,4 +414,89 @@ void guide_tree_compact( int njob, const double *mindists, const int *neighbors,
 	free( stack );
 	free( lastappear );
 	free( treept );
+}
+
+/* ---- Newick (infile.tree) ---------------------------------------------- */
+
+typedef struct { char *s; size_t n, cap; } strbuf;
+
+static void sb_add( strbuf *b, const char *t, size_t len )
+{
+	if( b->n + len + 1 > b->cap )
+	{
+		while( b->n + len + 1 > b->cap ) b->cap = b->cap ? b->cap * 2 : 4096;
+		b->s = realloc( b->s, b->cap );
+		if( !b->s ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
+	}
+	memcpy( b->s + b->n, t, len );
+	b->n += len;
+	b->s[b->n] = 0;
+}
+
+/* "\n<i+1>_<name>\n" as in fixed_musclesupg_*_treeout: the name MAFFT reads
+ * is '=' + at most 254 characters of the title (myfgets( name+1, B-2 )) */
+static void add_label( strbuf *b, int i, const char *title )
+{
+	char nametmp[260], *nameptr, *tmpptr, buf[300];
+	int j;
+	nametmp[0] = '=';
+	for( j=1; j<255 && title[j-1]; j++ )
+	{
+		char c = title[j-1];
+		nametmp[j] = ( isalnum( (unsigned char)c ) || c == '/' || c == '=' || c == '-' || c == '{' || c == '}' ) ? c : '_';
+	}
+	nametmp[j] = 0;
+	nameptr = nametmp + 1;
+	if( ( tmpptr = strstr( nameptr, "_oe_" ) ) ) nameptr = tmpptr + 4;
+	j = snprintf( buf, sizeof buf, "\n%d_%.900s\n", i+1, nameptr );
+	sb_add( b, buf, (size_t)j );
+}
+
+char *guide_tree_newick( int n, const guide_step *steps, char *const *titles )
+{
+	/* sprintf( "(%s:%7.5f,%s:%7.5f)", sub0, len0, sub1, len1 ) at every
+	 * step, built in one walk from the root (no repeated copying) */
+	strbuf b = { NULL, 0, 0 };
+	int *stack, *phase, sp = 0;
+	char num[64];
+
+	if( n < 2 ) return NULL;
+	stack = xcalloc( n, sizeof( int ) );
+	phase = xcalloc( n, sizeof( int ) );
+	stack[sp] = n-2;
+	phase[sp++] = 0;
+	while( sp )
+	{
+		int k = stack[sp-1], side;
+		const guide_step *st = steps + k;
+		switch( phase[sp-1]++ )
+		{
+		case 0:
+		case 2:
+			side = phase[sp-1] == 1 ? 0 : 1;
+			sb_add( &b, side == 0 ? "(" : ",", 1 );
+			if( st->child[side] == -1 )
+				add_label( &b, st->member[side], titles[st->member[side]] );
+			else
+			{
+				stack[sp] = st->child[side];
+				phase[sp++] = 0;
+			}
+			break;
+		case 1:
+		case 3:
+			side = phase[sp-1] == 2 ? 0 : 1;
+			sb_add( &b, num, (size_t)snprintf( num, sizeof num, ":%7.5f", st->len[side] ) );
+			if( side == 1 )
+			{
+				sb_add( &b, ")", 1 );
+				sp--;
+			}
+			break;
+		}
+	}
+	sb_add( &b, ";\n", 2 );
+	free( stack );
+	free( phase );
+	return b.s;
 }

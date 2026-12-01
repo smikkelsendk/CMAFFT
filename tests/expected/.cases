@@ -1,4 +1,8 @@
-retree0_p_med	--retree 0 --reorder $D/p_med.fa
-retree0_linsi_p_small	--retree 0 --localpair --clustalout --reorder $D/p_small.fa
-retree0_add_p	--retree 0 --add $D/add_new.fa $D/add_base.aln
-retree0_addfrag_p	--retree 0 --addfragments $D/add_frags.fa $D/add_base.aln
+treeout_fftns2_p_med	--treeout $D/p_med.fa
+treeout_fftns1_p_med	--treeout --retree 1 $D/p_med.fa
+treeout_fftnsi_p_med	--treeout --maxiterate 2 $D/p_med.fa
+treeout_linsi_p_small	--treeout --localpair --maxiterate 2 $D/p_small.fa
+treeout_ginsi_p_small	--treeout --globalpair $D/p_small.fa
+treeout_large_p_large	--treeout --large $D/p_large.fa
+treeout_retree0_p_med	--treeout --retree 0 $D/p_med.fa
+treeout_messy	--treeout $D/e_messy.fa

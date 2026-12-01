@@ -23,6 +23,14 @@ void guide_tree_cluster( int n, double **dist, double sueff, guide_step *steps )
  * subtree around nearest[i] at height mindist[i]/2.  O(n) memory. */
 void guide_tree_compact( int n, const double *mindist, const int *nearest, guide_step *steps );
 
+/* The tree in Newick format as MAFFT writes it to infile.tree (--treeout):
+ * labels "\n<i+1>_<title>\n" with the title filtered like MAFFT's
+ * (at most 254 characters, [A-Za-z0-9/=-{}] kept, others '_', up to a
+ * "_oe_" marker dropped), branch lengths "%7.5f", ";\n" at the end.
+ * titles are the title lines without '>'.  NULL for n < 2.  Call before
+ * guide_tree_weights(), which changes negative branch lengths. */
+char *guide_tree_newick( int n, const guide_step *steps, char *const *titles );
+
 /* Leaves in tree order (left subtree first), as written to MAFFT's 'order'. */
 void guide_tree_leaf_order( int n, const guide_step *steps, int *order );
 

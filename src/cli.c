@@ -133,6 +133,9 @@ typedef struct {
 	int auto_;
 	int noalign;            /* --retree 0: treeoutopt "-t -T", decided before
 	                           cycle is reset for 2 sequences / fragments */
+	int treeout;            /* --treeout: write <infile>.tree */
+	char *const *treenames; /* titles of the running stage's input (for -t) */
+	char **newick;          /* the last guide tree written (infile.tree) */
 	int memsavetree;        /* --large / --memsavetree, or --auto on >= 20000
 	                           sequences: disttbfast -U with "very compact" */
 	int anysymbol;
@@ -380,6 +383,7 @@ static void parse_options( options *o, int argc, char **argv )
 		}
 		else if( !strcmp( a, "--parttree" ) ) { o->distance = "parttree"; o->partdist = 'k'; }
 		else if( !strcmp( a, "--large" ) || !strcmp( a, "--memsavetree" ) ) o->memsavetree = 1;
+		else if( !strcmp( a, "--treeout" ) ) o->treeout = 1;
 		else if( !strcmp( a, "--dpparttree" ) ) { o->distance = "parttree"; o->partdist = 'l'; }
 		else if( !strcmp( a, "--fastaparttree" ) ) unsupported( a );
 		else if( !strcmp( a, "--groupsize" ) )
@@ -457,10 +461,12 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 	{
 		int n, nlen;
 		countlen( input, len, &n, &nlen );
+		/* treeext="none" below 20000 sequences (cancels --large) */
+		if( n < 20000 ) o->memsavetree = 0;
 		if( nlen < 3000 && n < 100 ) { o->distance = "local"; o->iterate = 1000; o->cycle = 1; }
 		else if( nlen < 1000 && n < 200 ) { o->distance = "local"; o->iterate = 2; o->cycle = 1; }
 		else if( nlen < 10000 && n < 500 ) { o->distance = "ktuples"; o->iterate = 2; o->cycle = 2; }
-		else if( n < 20000 ) { o->distance = "ktuples"; o->iterate = 0; o->cycle = 2; o->memsavetree = 0; }
+		else if( n < 20000 ) { o->distance = "ktuples"; o->iterate = 0; o->cycle = 2; }
 		else if( n < 200000 )
 		{
 			o->distance = "ktuples";
@@ -561,6 +567,9 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 	}
 	else if( o->keeplength )
 		die( "\nThe --keeplength and --mapout options are supported\nonly with --add, --addfragments or --addlong.\n" );
+
+	if( o->treeout && !strcmp( o->distance, "parttree" ) ) unsupported( "--treeout with --parttree" );
+	if( o->treeout && o->fragment != 0 ) unsupported( "--treeout with --addfragments/--addlong/--addfull" );
 
 	if( o->memsavetree )   /* treeext="memsavetree" */
 	{
@@ -898,6 +907,11 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 	if( scoring_init( &sc, &so, nseq, *aln ) ) exit( 1 );
 	if( ro.constraint && !hat3 ) die( "Make hat3." );
 	free( *order );
+	if( o->treeout )
+	{
+		ro.treenames = o->treenames;
+		ro.newick = o->newick;
+	}
 	refine_alignment( &ro, &sc, nseq, *aln, dist, ro.constraint ? hat3 : NULL, &refined, order );
 	av_free( &av );
 
@@ -1041,6 +1055,11 @@ static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, ch
 	tbfast_args_to_opts( &av, us[1]+1, &so, &to, &tseqtype );
 	if( sop.nblosum < 0 || so.nblosum < 0 ) unsupported( "--aamatrix" );
 	to.noalign = o->noalign;
+	if( o->treeout )
+	{
+		to.treenames = o->treenames;
+		to.newick = o->newick;
+	}
 	if( to.fastathreshold < 0.0001 && !to.noalign ) unsupported( "--weighti 0" );
 	av_free( &av );
 
@@ -1308,8 +1327,10 @@ int main( int argc, char **argv )
 	seqset aln, orig;
 	out_options oo;
 	add_gappos **deletelist = NULL;   /* _deletelist (--keeplength), for restoreu -Y */
+	char *newick = NULL;              /* infile.tree (--treeout) */
 
 	parse_options( &o, argc, argv );
+	o.newick = &newick;
 
 	if( o.quiet && !freopen( "/dev/null", "w", stderr ) ) die( "cmafft: cannot silence stderr" );
 
@@ -1418,6 +1439,7 @@ int main( int argc, char **argv )
 
 		memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
+		o.treenames = in.name;
 		rc = run_tbfast( &o, &seqtype, in.n, in.seq, &alnseq, &order, &hat2, &hat3 );
 		if( rc != 0 ) exit( 1 );
 		if( o.iterate > 0 )
@@ -1482,6 +1504,12 @@ int main( int argc, char **argv )
 		memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
 		so.seqtype = seqtype;
+		if( o.treeout )
+		{
+			o.treenames = in.name;
+			po.treenames = in.name;
+			po.newick = &newick;
+		}
 		if( scoring_init( &sc, &so, in.n, in.seq ) ) exit( 1 );
 
 		rc = progressive_align( &po, &sc, in.n, in.seq, &alnseq, &order, o.anysymbol ? &deletelist : NULL );
@@ -1521,6 +1549,22 @@ output:
 	if( o.outputfile && !( outfp = fopen( o.outputfile, "w" ) ) ) die( "cmafft: cannot write %s", o.outputfile );
 	write_alignment( outfp, &aln, &oo );
 	if( outfp != stdout ) fclose( outfp );
+
+	/* cp "$TMPFILE/infile.tree" "$infilename.tree" (fails silently for a
+	 * name starting with '-', e.g. stdin: cp takes it for an option) */
+	if( o.treeout && newick && o.infile[0] != '-' )
+	{
+		char *path = xmalloc( strlen( o.infile ) + 6 );
+		FILE *tf;
+		sprintf( path, "%s.tree", o.infile );
+		if( ( tf = fopen( path, "w" ) ) )
+		{
+			fputs( newick, tf );
+			fclose( tf );
+		}
+		free( path );
+	}
+	free( newick );
 
 	seqset_free( &aln );
 	av_free( &av );

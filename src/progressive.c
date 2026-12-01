@@ -45,6 +45,8 @@ void progressive_opts_default( progressive_opts *o )
 	o->nthreadstb = 0;
 	o->compact = 0;
 	o->noalign = 0;
+	o->treenames = NULL;
+	o->newick = NULL;
 }
 
 static void strip_gaps( char *out, const char *in )
@@ -602,6 +604,11 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		}
 		fprintf( stderr, "\ndone.\n\n" );
 
+		if( o->newick )
+		{
+			free( *o->newick );
+			*o->newick = guide_tree_newick( nseq, steps, o->treenames );
+		}
 		guide_tree_leaf_order( nseq, steps, order );
 		if( o->noalign )
 		{

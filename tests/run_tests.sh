@@ -36,12 +36,26 @@ export D=$here/data CMD=$cmd OUTDIR=$outdir
 
 run_case() {
 	name=$1 args=$2
+	local D=$D priv=
+	rm -f "$OUTDIR/$name.tree"
+	case " $args " in
+	*" --treeout "*)
+		# the .tree file is written next to the input: use a private copy
+		priv=$OUTDIR/$name.data
+		rm -rf "$priv" && cp -r "$D" "$priv" && D=$priv ;;
+	esac
 	start=$(date +%s.%N)
 	# Arguments come from our own cases.txt; eval expands $D.
 	eval "\"\$CMD\" $args" >"$OUTDIR/$name.out" 2>"$OUTDIR/$name.err" </dev/null
 	echo $? >"$OUTDIR/$name.rc"
 	end=$(date +%s.%N)
 	echo "$end - $start" | bc >"$OUTDIR/$name.time"
+	if [ -n "$priv" ]; then
+		for t in "$priv"/*.tree; do
+			[ -e "$t" ] && { echo "== $(basename "$t")"; cat "$t"; }
+		done >"$OUTDIR/$name.tree"
+		rm -rf "$priv"
+	fi
 }
 export -f run_case
 
@@ -64,7 +78,11 @@ pass=0 fail=0 failed=()
 total_ref=0 total_new=0
 while IFS=$'\t' read -r name args; do
 	exp=$here/expected
-	if cmp -s "$exp/$name.out" "$outdir/$name.out" && cmp -s "$exp/$name.rc" "$outdir/$name.rc"; then
+	treeok=1
+	if [ -e "$exp/$name.tree" ] || [ -e "$outdir/$name.tree" ]; then
+		cmp -s "$exp/$name.tree" "$outdir/$name.tree" || treeok=0
+	fi
+	if cmp -s "$exp/$name.out" "$outdir/$name.out" && cmp -s "$exp/$name.rc" "$outdir/$name.rc" && [ $treeok = 1 ]; then
 		pass=$((pass + 1)) status=ok
 	else
 		fail=$((fail + 1)) status=FAIL failed+=("$name")
@@ -76,6 +94,7 @@ while IFS=$'\t' read -r name args; do
 	if [ $status = FAIL ] && [ $verbose = 1 ]; then
 		diff "$exp/$name.out" "$outdir/$name.out" | head -20
 		echo "rc: expected $(cat "$exp/$name.rc") got $(cat "$outdir/$name.rc")"
+		[ $treeok = 1 ] || diff "$exp/$name.tree" "$outdir/$name.tree" | head -10
 	fi
 done <"$outdir/.cases"
 

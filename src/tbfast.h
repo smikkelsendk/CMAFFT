@@ -22,6 +22,8 @@ typedef struct {
 	int legacygapcost;      /* -L */
 	int outputhat23;        /* -+ N: N > 0 if dvtditr follows (keep its inputs) */
 	int nthreads;           /* -C: threads for the tree (parallel.h); output does not depend on it */
+	char *const *treenames; /* --treeout (-t): titles of the sequences; */
+	char **newick;          /* then *newick receives the last guide tree (infile.tree) */
 	int noalign;            /* -T (--retree 0): stop after the guide tree; *aln = NULL */
 } tbfast_opts;
 
