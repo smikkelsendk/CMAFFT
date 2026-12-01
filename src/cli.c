@@ -533,7 +533,15 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 			o->cycle = n < 100000 ? 2 : 1;
 			if( o->fragment == 0 && !o->mergetable ) o->memsavetree = 1;
 		}
-		else unsupported( "--auto with >= 200000 sequences (parttree)" );
+		else
+		{
+			/* distance="parttree"; partdist localalign below 3000 residues,
+			 * else ktuples; algopt=" " (cmafft's only one); cycle=1.  The
+			 * iteration count and --large stay as given. */
+			o->distance = "parttree";
+			o->partdist = nlen < 3000 ? 'l' : 'k';
+			o->cycle = 1;
+		}
 
 		if( o->fragment != 0 )
 		{
@@ -567,7 +575,7 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 	if( nseq > 60000 && o->iterate > 1 )
 		die( "Too many sequences to perform iterative refinement!\nPlease use a progressive method." );
 
-	if( !o->auto_ && !strcmp( o->distance, "parttree" ) )   /* --auto never picks it here */
+	if( !strcmp( o->distance, "parttree" ) )   /* also when --auto picked it */
 	{
 		if( o->mergetable ) die( "The combination of (dp)parttree and merge is Impossible.  " );
 		if( o->addfile ) die( "The combination of (dp)parttree and add(fragments) is Impossible.  " );

@@ -123,7 +123,7 @@ bisected over small commits), so testing has two levels:
 | M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
 | M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ all items; gate passed (96 regression cases, BAliBASE realcheck, 2000-case fuzz of 10 sets); see "M8 result" |
 | M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | ✅ 1.4-3.5x upstream on one thread, 3.9-7.3x on 16 (BAliBASE), all identical; see "M9 result" |
-| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | in progress: `--merge` ✅, `--large` with `--add` ✅ (see M10 result) |
+| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | in progress: `--merge` ✅, `--large` with `--add` ✅, `--auto` >= 200000 ✅ (see M10 result) |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -646,6 +646,19 @@ the refusal in `cli.c` was lifted.  `--addfragments` etc. with `--large`
 stay refused, as upstream.  2 regression cases; fuzz set `m10largeadd`
 (m4add options + `--large`/`--memsavetree`): 1300 + 300 `--thread 4`
 identical.
+
+`--auto` on >= 200000 sequences (2026-12-01): parttree, with DP
+distances (`--dpparttree`) when the longest sequence is below 3000
+residues, else 6-mer (`--parttree`); cycle 1; `--maxiterate` and
+`--large` stay as given (so `--maxiterate` > 1 is "Impossible", `--large`
+is refused as with `--parttree`).  The parttree checks in `cli.c` now
+also run when `--auto` picked it (`--add` / `--merge`: "Impossible").
+Too big for the corpus; checked by hand on 200000 synthetic proteins
+(60 families, 30-70 aa; `build/perf/auto200k/`, generator in the commit
+message): both branches (one variant has a single 3100-residue sequence)
+identical to upstream with `--thread 0` and `16`.  Upstream 169 s /
+3.1 GB and 118 s / 6.8 GB; cmafft 156 s / 3.2 GB and 94 s / 7.1 GB (one
+thread; 16 threads barely help, splittbfast's grouping is serial).
 
 ### Lessons for M2+
 
