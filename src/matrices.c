@@ -6,6 +6,11 @@
  */
 #include "matrices.h"
 
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 int matrix_blosum( int n, double matrix[20][20], double freq[20] )
 {
 	double freqd[20] = 
@@ -466,4 +471,158 @@ void matrix_jtt( double rsr[20][20], double freq[20], int isTM )
 	}
 
 	for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) rsr[i][j] = r[i][j];
+}
+
+/* ---- --aamatrix (loadaamtx in io.c) ------------------------------------ */
+
+/* fgets()/feof() on a string, with stdio's semantics: at the end nothing is
+ * read, the buffer keeps its old contents and the EOF flag is set */
+typedef struct { const char *p; size_t pos, len; int eof; } memfile;
+
+static void mf_gets( char *buf, int n, memfile *f )
+{
+	int i = 0;
+	if( f->pos >= f->len ) { f->eof = 1; return; }
+	while( i < n-1 )
+	{
+		char c;
+		if( f->pos >= f->len ) { f->eof = 1; break; }
+		c = f->p[f->pos++];
+		buf[i++] = c;
+		if( c == '\n' ) break;
+	}
+	buf[i] = 0;
+}
+
+/* while( !isdigit( *ptr1 ) && *ptr1 != '-' && *ptr1 != '.' ) ptr1++; within
+ * the 1000-byte buffer (upstream may read stale bytes after the string) */
+static const char *skip_to_number( const char *ptr1, const char *end )
+{
+	while( ptr1 < end && !isdigit( (unsigned char)*ptr1 ) && *ptr1 != '-' && *ptr1 != '.' ) ptr1++;
+	return ptr1 < end ? ptr1 : NULL;
+}
+
+static int aamtx_example( void )
+{
+	fprintf( stderr, "Format error in the --aamatrix file (see MAFFT's matrices/ for examples)\n" );
+	return -1;
+}
+
+int matrix_user( const char *text, double matrix[20][20], double freq[20], int *rescalept )
+{
+	static const char aaorder[] = "ARNDCQEGHILKMFPSTWYV";
+	static const double freqd[20] = { 0.077, 0.051, 0.043, 0.052, 0.020, 0.041, 0.062, 0.074, 0.023, 0.052,
+	                                  0.091, 0.059, 0.024, 0.040, 0.051, 0.069, 0.059, 0.014, 0.032, 0.066 };
+	double raw[21][20], val[420];
+	int map[20], i, j, k, ii, jj;
+	char inorder[1000], line[1000], key[1000];
+	char *ptr1, *ptr2;
+	const char *q;
+	memfile mf = { text, 0, strlen( text ), 0 };
+
+	memset( raw, 0, sizeof raw );
+	memset( inorder, 0, sizeof inorder );
+	memset( line, 0, sizeof line );
+	key[0] = 0;
+
+	while( !mf.eof )
+	{
+		mf_gets( inorder, 999, &mf );
+		if( inorder[0] != '#' ) break;
+	}
+	ptr1 = ptr2 = inorder;
+	while( *ptr2 )
+	{
+		if( isalpha( (unsigned char)*ptr2 ) ) *ptr1++ = (char)toupper( (unsigned char)*ptr2 );
+		ptr2++;
+	}
+	inorder[20] = 0;   /* sic: the letters are not terminated if fewer than 20 */
+	for( i=0; i<20; i++ )
+	{
+		ptr2 = strchr( inorder, aaorder[i] );
+		if( ptr2 == NULL )
+		{
+			fprintf( stderr, "%c: not found in the first 20 letters.\n", aaorder[i] );
+			return aamtx_example();
+		}
+		map[i] = (int)( ptr2 - inorder );
+	}
+
+	i = 0;
+	while( !mf.eof )
+	{
+		mf_gets( line, 999, &mf );
+		if( line[0] == '#' ) continue;
+		q = line;
+		for( j=0; j<=i; j++ )
+		{
+			q = skip_to_number( q, line + sizeof line );
+			if( !q ) return aamtx_example();
+			raw[i][j] = atof( q );
+			q = strchr( q, ' ' );
+			if( q == NULL && j<i ) return aamtx_example();
+			if( q == NULL ) break;
+		}
+		i++;
+		if( i > 19 ) break;
+	}
+
+	*rescalept = 1;
+	for( i=0; i<20; i++ ) raw[20][i] = -1.0;
+	while( !mf.eof )
+	{
+		mf_gets( line, 999, &mf );
+		sscanf( line, "%999s", key );
+		if( !strcmp( key, "norescale" ) )
+		{
+			fprintf( stderr, "no rescale\n" );
+			*rescalept = 0;
+			break;
+		}
+		else if( !strcmp( key, "frequency" ) )
+		{
+			q = line;
+			for( j=0; j<20; j++ )
+			{
+				q = skip_to_number( q, line + sizeof line );
+				if( !q ) return aamtx_example();
+				raw[20][j] = atof( q );
+				q = strchr( q, ' ' );
+				if( q == NULL && j<19 ) return aamtx_example();
+				if( q == NULL ) break;
+			}
+			break;
+		}
+	}
+
+	k = 0;
+	for( i=0; i<20; i++ )
+		for( j=0; j<=i; j++ )
+		{
+			if( i != j )
+			{
+				ii = map[i] > map[j] ? map[i] : map[j];
+				jj = map[i] < map[j] ? map[i] : map[j];
+			}
+			else ii = jj = map[i];
+			val[k++] = raw[ii][jj];
+		}
+	for( i=0; i<20; i++ ) val[400+i] = raw[20][map[i]];
+	fprintf( stderr, "inorder = %s\n", inorder );
+
+	/* BLOSUMmtx( -1 ) */
+	k = 0;
+	for( i=0; i<20; i++ )
+		for( j=0; j<=i; j++ )
+			matrix[i][j] = matrix[j][i] = val[k++];
+	if( val[400] != -1.0 )
+	{
+		double av = 0.0;
+		for( i=0; i<20; i++ ) freq[i] = val[400+i];
+		for( i=0; i<20; i++ ) av += freq[i];
+		for( i=0; i<20; i++ ) freq[i] /= av;
+	}
+	else
+		for( i=0; i<20; i++ ) freq[i] = freqd[i];
+	return 0;
 }

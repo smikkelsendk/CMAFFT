@@ -20,7 +20,8 @@ enum scoring_model {
 typedef struct {
 	char seqtype;            /* 'd' nucleotide, 'p' protein */
 	enum scoring_model model;
-	int nblosum;             /* BLOSUM number */
+	int nblosum;             /* BLOSUM number; -1: user-defined (aamtx) */
+	const char *aamtx;       /* --aamatrix file contents (nblosum -1) */
 	int pamN;                /* PAM distance, or SCORING_NOTSPECIFIED */
 	int kimuraR;             /* transition/transversion ratio (--kappa), or NOTSPECIFIED */
 	int fmodel;              /* 1: residue frequencies from the data (--fmodel) */
@@ -68,6 +69,7 @@ typedef struct {
 	int RNAppenalty, RNAppenalty_ex, RNApthr, RNApenalty, RNApenalty_ex, RNAthr;
 	int trywarp;
 	int scoremtx;            /* upstream's scoremtx after setup (-1 for nuc) */
+	int nblosum;             /* the BLOSUM number used (-1: --aamatrix), 0 otherwise */
 
 	int fftThreshold, fftWinSize;
 	char modelname[500];

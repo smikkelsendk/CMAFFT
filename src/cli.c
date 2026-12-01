@@ -134,6 +134,7 @@ typedef struct {
 	int noalign;            /* --retree 0: treeoutopt "-t -T", decided before
 	                           cycle is reset for 2 sequences / fragments */
 	int treeout;            /* --treeout: write <infile>.tree */
+	char *aamtx;            /* --aamatrix: the file as _aamtx (tr '\r' '\n' | grep -v '^$') */
 	char *const *treenames; /* titles of the running stage's input (for -t) */
 	char **newick;          /* the last guide tree written (infile.tree) */
 	int memsavetree;        /* --large / --memsavetree, or --auto on >= 20000
@@ -213,6 +214,36 @@ static void usage( void )
 static void unsupported( const char *opt )
 {
 	die( "cmafft: option %s is not supported (yet)", opt );
+}
+
+/* --aamatrix FILE: the script checks the file while parsing ("Cannot
+ * open", then a bare exit: status 0, no output) and later copies it to
+ * _aamtx with tr "\r" "\n" | grep -v "^$" */
+static char *read_aamtx( const char *path )
+{
+	FILE *fp = fopen( path, "rb" );
+	size_t cap = 4096, n = 0, linelen = 0;
+	char *out;
+	int c;
+
+	if( !fp )
+	{
+		fprintf( stderr, "Cannot open %s\n\n", path );
+		exit( 0 );
+	}
+	out = xmalloc( cap );
+	while( ( c = getc( fp ) ) != EOF )
+	{
+		if( c == '\r' ) c = '\n';
+		if( c == '\n' && linelen == 0 ) continue;   /* empty line */
+		if( n + 2 >= cap ) { cap *= 2; out = realloc( out, cap ); if( !out ) die( "cmafft: out of memory" ); }
+		out[n++] = (char)c;
+		linelen = c == '\n' ? 0 : linelen + 1;
+	}
+	if( linelen ) out[n++] = '\n';   /* grep ends the last line */
+	out[n] = 0;
+	fclose( fp );
+	return out;
 }
 
 static void parse_options( options *o, int argc, char **argv )
@@ -384,6 +415,14 @@ static void parse_options( options *o, int argc, char **argv )
 		else if( !strcmp( a, "--parttree" ) ) { o->distance = "parttree"; o->partdist = 'k'; }
 		else if( !strcmp( a, "--large" ) || !strcmp( a, "--memsavetree" ) ) o->memsavetree = 1;
 		else if( !strcmp( a, "--treeout" ) ) o->treeout = 1;
+		else if( !strcmp( a, "--aamatrix" ) )
+		{
+			const char *path = NEXTARG;
+			free( o->sbstmodel ); o->sbstmodel = xstrdup( " -b -1 " );
+			o->f2clext = "-N";
+			free( o->aamtx );
+			o->aamtx = read_aamtx( path );
+		}
 		else if( !strcmp( a, "--dpparttree" ) ) { o->distance = "parttree"; o->partdist = 'l'; }
 		else if( !strcmp( a, "--fastaparttree" ) ) unsupported( a );
 		else if( !strcmp( a, "--groupsize" ) )
@@ -866,6 +905,7 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 		av_words( &av, buf );
 		dndpre_args_to_opts( &av, &so, &maxdist, &seqtype );
 		so.seqtype = seqtype;
+		so.aamtx = o->aamtx;
 		if( scoring_init( &sc, &so, nseq, *aln ) ) exit( 1 );
 		dist = refine_distance_matrix( &sc, nseq, *aln, maxdist, o->numthreads );
 		av_free( &av );
@@ -904,6 +944,7 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 	dvtditr_args_to_opts( &av, &so, &ro, &seqtype );
 	if( ro.fastathreshold < 0.0001 ) ro.constraint = 0;
 	so.seqtype = seqtype;
+	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, nseq, *aln ) ) exit( 1 );
 	if( ro.constraint && !hat3 ) die( "Make hat3." );
 	free( *order );
@@ -1053,7 +1094,6 @@ static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, ch
 	tbfast_opts_default( &to );
 	pair_args_to_opts( &av, us[0]+1, us[1], &sop, &to.pair, &pseqtype );
 	tbfast_args_to_opts( &av, us[1]+1, &so, &to, &tseqtype );
-	if( sop.nblosum < 0 || so.nblosum < 0 ) unsupported( "--aamatrix" );
 	to.noalign = o->noalign;
 	if( o->treeout )
 	{
@@ -1065,7 +1105,9 @@ static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, ch
 
 	sop.seqtype = pseqtype;
 	so.seqtype = tseqtype;
+	sop.aamtx = o->aamtx;
 	if( scoring_init( &scpair, &sop, nseq, seq ) ) exit( 1 );
+	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, nseq, seq ) ) exit( 1 );
 	*seqtype = tseqtype;
 	rc = tbfast_align( &to, &scpair, &sc, nseq, seq, aln, order, hat2, hat3 );
@@ -1150,6 +1192,7 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 	for( i=1; i<av.n; i++ ) if( !strcmp( av.v[i], "-Z" ) ) naive = 1;
 	av_free( &av );
 	so.seqtype = st;
+	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, norg, seq ) ) exit( 1 );
 	if( scoring_check_alphabet( &sc, norg, seq ) ) exit( 1 );
 	for( i=1; i<norg; i++ )
@@ -1172,9 +1215,9 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 	av_words( &av, buf );
 	st = *seqtype;
 	pair_args_to_opts( &av, 1, av.n, &so, &po, &st );
-	if( so.nblosum < 0 ) unsupported( "--aamatrix" );
 	av_free( &av );
 	so.seqtype = st;
+	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, nseq, seq ) ) exit( 1 );
 	if( scoring_check_alphabet( &sc, nseq, seq ) ) exit( 1 );
 	dist = xmalloc( ( norg > 0 ? norg : 1 ) * sizeof( double * ) );
@@ -1209,10 +1252,10 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 	av_words( &av, o->treealg );
 	st = *seqtype;
 	addsingle_args_to_opts( &av, &so, &ao, &st );
-	if( so.nblosum < 0 ) unsupported( "--aamatrix" );
 	av_free( &av );
 	so.seqtype = st;
 	*seqtype = st;
+	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, nseq, seq ) ) exit( 1 );
 	rc = addsingle_align( &ao, &sc, nseq, seq, iscore, nscore, ao.constraint ? lhr : NULL, aln, order, deletelist );
 
@@ -1293,14 +1336,14 @@ static int run_parttree( const options *o, const char *input, size_t inlen, seqs
 		av_words( &av, "-i infile" );
 		splittbfast_args_to_opts( &av, &so, &po, &seqtype );
 		av_free( &av );
-		if( so.nblosum < 0 ) unsupported( "--aamatrix" );
-
+	
 		/* each pass reads its input (the previous pass's output) afresh */
 		seqset_free( &in );
 		if( seqset_parse_input( &in, pass ? text : input, textlen, &seqtype ) ) return -1;
 		free( text );
 		text = NULL;
 		so.seqtype = seqtype;
+		so.aamtx = o->aamtx;
 		if( scoring_init( &sc, &so, in.n, in.seq ) ) return -1;
 		if( parttree_run( &po, &sc, in.n, in.name, in.seq ) ) return -1;
 		if( pass + 1 < npass ) text = seqset_to_fasta( &in, &textlen );
@@ -1500,8 +1543,7 @@ int main( int argc, char **argv )
 		stage_args_to_opts( &av, &so, &po, &seqtype );
 		po.compact = o.memsavetree;   /* -U with _guidetree "very compact" */
 		po.noalign = o.noalign;        /* -T */
-		if( so.nblosum < 0 ) unsupported( "--aamatrix" );
-		memset( &in, 0, sizeof in );
+			memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
 		so.seqtype = seqtype;
 		if( o.treeout )
@@ -1510,6 +1552,7 @@ int main( int argc, char **argv )
 			po.treenames = in.name;
 			po.newick = &newick;
 		}
+		so.aamtx = o.aamtx;
 		if( scoring_init( &sc, &so, in.n, in.seq ) ) exit( 1 );
 
 		rc = progressive_align( &po, &sc, in.n, in.seq, &alnseq, &order, o.anysymbol ? &deletelist : NULL );

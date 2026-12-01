@@ -79,16 +79,23 @@ OPTION_SETS["m5"] = OPTION_SETS["m1"] + [
 # M8: the compact ("very compact") guide tree of --large / --memsavetree
 OPTION_SETS["m8large"] = OPTION_SETS["m1"] + [
     ["--anysymbol"], ["--adjustdirection"], ["--maxiterate", "2"], ["--inputorder"], ["--reorder"]]
-# M8: --retree 0 (guide tree only) with every strategy
+# M8: --retree 0 (guide tree only) with every strategy.  --large is left out
+# of the sets with pair options (that combination is refused); m8large has it
 OPTION_SETS["m8retree"] = OPTION_SETS["m3"] + [
-    ["--localpair"], ["--globalpair"], ["--genafpair"], ["--large"], ["--auto"],
+    ["--localpair"], ["--globalpair"], ["--genafpair"], ["--auto"],
     ["--maxiterate", "2"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"], ["--reorder"]]
 # M8: --treeout (the .tree file is compared) with the strategies that support it
 OPTION_SETS["m8treeout"] = OPTION_SETS["m3"] + [
-    ["--localpair"], ["--globalpair"], ["--genafpair"], ["--large"], ["--auto"], ["--retree", "0"],
+    ["--localpair"], ["--globalpair"], ["--genafpair"], ["--auto"], ["--retree", "0"],
     ["--maxiterate", "2"], ["--maxiterate", "1000"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"]]
+# M8: --aamatrix (user-defined matrices from tests/data)
+OPTION_SETS["m8aamatrix"] = OPTION_SETS["m3"] + [
+    ["--localpair"], ["--globalpair"], ["--genafpair"], ["--maxiterate", "2"], ["--auto"],
+    ["--parttree"], ["--anysymbol"], ["--retree", "0"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m8aamatrix": [["--aamatrix", os.path.join(ROOT, "tests", "data", f)]
+                   for f in ("aamtx_square.txt", "aamtx_freq.txt", "aamtx_norescale.txt")],
     "m8treeout": [["--treeout"]],
     "m8retree": [["--retree", "0"]],
     "m8large": [["--large"], ["--memsavetree"]],

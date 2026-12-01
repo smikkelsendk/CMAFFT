@@ -107,3 +107,9 @@ treeout_ginsi_p_small | --treeout --globalpair $D/p_small.fa
 treeout_large_p_large | --treeout --large $D/p_large.fa
 treeout_retree0_p_med | --treeout --retree 0 $D/p_med.fa
 treeout_messy         | --treeout $D/e_messy.fa
+
+# --- M8: --aamatrix (user-defined matrices in tests/data/aamtx_*.txt) --------
+aamatrix_square_p_small | --aamatrix $D/aamtx_square.txt $D/p_small.fa
+aamatrix_freq_fftnsi    | --aamatrix $D/aamtx_freq.txt --maxiterate 2 $D/p_med.fa
+aamatrix_norescale_linsi | --aamatrix $D/aamtx_norescale.txt --localpair --maxiterate 2 $D/p_small.fa
+aamatrix_clustal_dna    | --aamatrix $D/aamtx_square.txt --clustalout $D/d_small.fa

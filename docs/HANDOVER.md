@@ -50,14 +50,25 @@ modes are out of scope. The user is fine with C (no C++).
   git-ignored `bench/`; all 2702 BAliBASE x mode x thread runs identical.
   Speed baseline in "M7 result" in PLAN.md.  Testing is now two-level
   (`make quick` / `make gate`), see "Testing levels" in PLAN.md.
+- **M8 in progress** (local commits, gate not yet run):
+  `--large`/`--memsavetree` and `--auto` on 20000-199999 sequences
+  (compact guide tree: `kmer_nearest`, `guide_tree_compact`,
+  `msa_nearest`; HomFam 21k-50k families identical); `--retree 0`
+  (noalign flag in progressive/tbfast, input output unaligned);
+  `--treeout` (`guide_tree_newick`, last tree wins, as `infile.tree`);
+  `--aamatrix` (`matrix_user`, a port of loadaamtx with stdio's
+  fgets/feof semantics; `X` is not removed before pairwise alignment
+  with a user matrix, as upstream's `nblosum > 0` test).
 - Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
-  option"): `--fastaparttree`, `--memsave`, `--aamatrix`, `--treeout`, `--merge`, `--seed`, `--text`, `--weighti`,
-  `--unalignlevel/--allowshift`, `--retree 0` with the pair options, `--add`
-  with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`,
-  `--addtotop/--addtoroot/--addprofile/--mapout`, `--auto` on >= 20000
-  sequences.  Still single-threaded: `addsingle` (`--addfragments` etc.
-  after the pairwise stage), `parttree`, `direction`, the `--add` tree.
-- `make test-all` and `make test` both run all 66 corpus cases now
+  option"): `--fastaparttree`, `--memsave`, `--merge`, `--seed`, `--text`,
+  `--weighti`, `--unalignlevel/--allowshift`, `--add` with L/G/E-INS,
+  `--addfragments` with `--localpair`/`--6merpair`,
+  `--addtotop/--addtoroot/--addprofile/--mapout`, `--auto` on >= 200000
+  sequences, `--large` with the pair options, `--parttree` or `--add`,
+  `--treeout` with `--parttree` or `--addfragments`.  Still
+  single-threaded: `addsingle` (`--addfragments` etc. after the pairwise
+  stage), `parttree`, `direction`, the `--add` tree.
+- `make test-all` and `make test` both run all corpus cases (85 now)
   (`tests/supported_cases` is the name regex).
 - `--retree 0` (tree output mode upstream: disttbfast `-T`) gives different
   output from upstream for FFT-NS; it is not refused yet.  Found in M5, not

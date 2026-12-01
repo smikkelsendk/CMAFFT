@@ -755,7 +755,7 @@ static void pw_ctx_init( pw_ctx *c, const pairwise_opts *o, const scoring *sc, i
 		c->dseq[i] = xcalloc( c->alloclen+10, 1 );
 		for( p=seqin[i], q=c->bseq[i]; *p; p++ ) if( *p != '-' ) *q++ = *p;
 		*q = 0;
-		if( sc->seqtype == 'p' && sc->scoremtx == 1 )
+		if( sc->seqtype == 'p' && sc->scoremtx == 1 && sc->nblosum > 0 )   /* not --aamatrix */
 			c->thereisxineachseq[i] = removex( c->dseq[i], c->bseq[i] );
 		else
 		{

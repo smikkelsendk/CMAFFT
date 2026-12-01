@@ -390,7 +390,7 @@ static int init_blosum( scoring *s, const scoring_opts *o, int nseq, char **seq 
 {
 	double m[20][20], freq[20], datafreq[20], *freq1, average;
 	char shift[100];
-	int i, j;
+	int i, j, rescale = 1;
 
 	if( o->nblosum == 0 )
 	{
@@ -400,18 +400,28 @@ static int init_blosum( scoring *s, const scoring_opts *o, int nseq, char **seq 
 	s->nalphabets = 26;
 	s->nscoredalphabets = 20;
 	s->scoremtx = 1;
+	s->nblosum = o->nblosum;
 
 	defaults( s, o, DEFAULTGOP_B, DEFAULTGEP_B, DEFAULTOFS_B, 0, 1 );
 	penalties_aa( s, o->penalty_shift_factor );
 
-	if( matrix_blosum( o->nblosum, m, freq ) )
+	if( o->nblosum == -1 )
+	{
+		if( !o->aamtx ) { fprintf( stderr, "Cannot open the _aamtx file\n" ); return -1; }
+		if( matrix_user( o->aamtx, m, freq, &rescale ) ) return -1;
+	}
+	else if( matrix_blosum( o->nblosum, m, freq ) )
 	{
 		fprintf( stderr, "blosum %d ?\n", o->nblosum );
 		return -1;
 	}
 	shiftmodel( shift, sizeof shift, s, 0 );
-	snprintf( s->modelname, sizeof s->modelname, "BLOSUM%d, %4.2f, %+4.2f, %+4.2f, %s", o->nblosum,
-		-(double)s->ppenalty/1000, -(double)s->poffset/1000, -(double)s->ppenalty_ex/1000, shift );
+	if( o->nblosum == -1 )
+		snprintf( s->modelname, sizeof s->modelname, "User-defined, %4.2f, %+4.2f, %+4.2f, %s",
+			-(double)s->ppenalty/1000, -(double)s->poffset/1000, -(double)s->ppenalty_ex/1000, shift );
+	else
+		snprintf( s->modelname, sizeof s->modelname, "BLOSUM%d, %4.2f, %+4.2f, %+4.2f, %s", o->nblosum,
+			-(double)s->ppenalty/1000, -(double)s->poffset/1000, -(double)s->ppenalty_ex/1000, shift );
 
 	set_alphabet( s, aminod, grpd );
 	if( o->fmodel == 1 )
@@ -425,11 +435,15 @@ static int init_blosum( scoring *s, const scoring_opts *o, int nseq, char **seq 
 	average = 0.0;
 	if( o->fmodel != -1 )
 		for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) average += m[i][j] * freq1[i] * freq1[j];
-	for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) m[i][j] -= average;
+	if( rescale )
+		for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) m[i][j] -= average;
 
 	average = 0.0;
 	for( i=0; i<20; i++ ) average += m[i][i] * freq1[i];
-	for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) m[i][j] *= 600.0 / average;
+	if( rescale )
+		for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) m[i][j] *= 600.0 / average;
+	else
+		for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) m[i][j] *= 600.0;   /* "norescale" */
 	for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) m[i][j] -= s->offset;
 	for( i=0; i<20; i++ ) for( j=0; j<20; j++ ) m[i][j] = shishagonyuu( m[i][j] );
 
@@ -529,9 +543,10 @@ int scoring_init( scoring *s, const scoring_opts *o, int nseq, char **seq )
 
 	memset( s, 0, sizeof *s );
 	s->seqtype = o->seqtype;
+	if( o->model == SCORING_BLOSUM && o->nblosum < 0 ) s->seqtype = 'p';   /* constants(): dorp = 'p' */
 	s->trywarp = o->penalty_shift_factor >= 10 ? 0 : 1;
 
-	if( o->seqtype == 'd' )
+	if( s->seqtype == 'd' )
 		rc = init_nuc( s, o, nseq, seq );
 	else if( o->model == SCORING_BLOSUM )
 		rc = init_blosum( s, o, nseq, seq );
