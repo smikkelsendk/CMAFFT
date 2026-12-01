@@ -25,6 +25,7 @@ typedef struct {
 	int nevermemsave;   /* -N */
 	int legacygapcost;  /* -L */
 	double sueff;       /* -X: linkage of the representatives' tree */
+	int nthreads;       /* the group alignments in parallel (not upstream's) */
 } parttree_opts;
 
 void parttree_opts_default( parttree_opts *o );

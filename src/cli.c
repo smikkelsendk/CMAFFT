@@ -1464,6 +1464,7 @@ static int run_parttree( const options *o, const char *input, size_t inlen, seqs
 		av_words( &av, o->treealg );
 		av_words( &av, "-i infile" );
 		splittbfast_args_to_opts( &av, &so, &po, &seqtype );
+		po.nthreads = o->numthreads;
 		av_free( &av );
 	
 		/* each pass reads its input (the previous pass's output) afresh */

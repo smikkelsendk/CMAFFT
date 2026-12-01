@@ -29,6 +29,13 @@ void par_run( int nthreads, void (*fn)( void *ctx, int tid ), void *ctx );
 int par_tree( int nthreads, int n, const int *child0, const int *child1,
               int (*fn)( void *ctx, int tid, int l ), void *ctx );
 
+/* Like par_tree for any dependency graph: node l runs after the nodes
+ * dep[dep_start[l]] .. dep[dep_start[l+1]-1] (all lower than l; no
+ * duplicates).  Ready nodes run lowest index first; with nthreads <= 1
+ * the nodes run in order 0 .. n-1.  Returns 1 if fn returned nonzero. */
+int par_dag( int nthreads, int n, const int *dep_start, const int *dep,
+             int (*fn)( void *ctx, int tid, int l ), void *ctx );
+
 /* One lock + condition variable for workers started with par_run. */
 typedef struct par_sync par_sync;
 par_sync *par_sync_new( void );

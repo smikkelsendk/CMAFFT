@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "parallel.h"
@@ -140,6 +141,7 @@ typedef struct {
 	int (*fn)( void *, int, int );
 	void *ctx;
 	int *parent, *pending;   /* pending: children not yet done */
+	int *succ_start, *succ;  /* par_dag: successors of l are succ[succ_start[l] ..] */
 	int *heap, nheap;        /* ready steps, lowest index first */
 	int ndone, nrunning, aborted;
 	pthread_mutex_t mu;
@@ -193,6 +195,12 @@ static void tree_worker( void *p, int tid )
 		t->nrunning--;
 		t->ndone++;
 		if( r ) t->aborted = 1;
+		else if( t->succ )
+		{
+			int k;
+			for( k=t->succ_start[l]; k<t->succ_start[l+1]; k++ )
+				if( --t->pending[t->succ[k]] == 0 ) heap_push( t, t->succ[k] );
+		}
 		else if( t->parent[l] >= 0 && --t->pending[t->parent[l]] == 0 )
 			heap_push( t, t->parent[l] );
 		pthread_cond_broadcast( &t->cv );
@@ -217,6 +225,7 @@ int par_tree( int nthreads, int n, const int *child0, const int *child1,
 	t.child1 = child1;
 	t.fn = fn;
 	t.ctx = ctx;
+	t.succ_start = t.succ = NULL;
 	t.parent = malloc( n * sizeof( int ) );
 	t.pending = calloc( n, sizeof( int ) );
 	t.heap = malloc( n * sizeof( int ) );
@@ -238,5 +247,54 @@ int par_tree( int nthreads, int n, const int *child0, const int *child1,
 	free( t.parent );
 	free( t.pending );
 	free( t.heap );
+	return aborted;
+}
+
+/* ---- par_dag ------------------------------------------------------------- */
+
+int par_dag( int nthreads, int n, const int *dep_start, const int *dep,
+             int (*fn)( void *ctx, int tid, int l ), void *ctx )
+{
+	tree_ctx t;
+	int l, k, aborted, *fill;
+
+	if( nthreads <= 1 || n <= 1 )
+	{
+		for( l=0; l<n; l++ ) if( fn( ctx, 0, l ) ) return 1;
+		return 0;
+	}
+	memset( &t, 0, sizeof t );
+	t.n = n;
+	t.nthreads = nthreads;
+	t.fn = fn;
+	t.ctx = ctx;
+	t.pending = calloc( n, sizeof( int ) );
+	t.heap = malloc( n * sizeof( int ) );
+	t.succ_start = calloc( n+1, sizeof( int ) );
+	t.succ = malloc( ( dep_start[n] > 0 ? dep_start[n] : 1 ) * sizeof( int ) );
+	fill = calloc( n+1, sizeof( int ) );
+	if( !t.pending || !t.heap || !t.succ_start || !t.succ || !fill ) fatal_oom();
+	for( l=0; l<n; l++ )
+		for( k=dep_start[l]; k<dep_start[l+1]; k++ )
+		{
+			t.succ_start[dep[k]+1]++;
+			t.pending[l]++;
+		}
+	for( l=0; l<n; l++ ) t.succ_start[l+1] += t.succ_start[l];
+	for( l=0; l<n; l++ )
+		for( k=dep_start[l]; k<dep_start[l+1]; k++ )
+			t.succ[t.succ_start[dep[k]] + fill[dep[k]]++] = l;
+	free( fill );
+	for( l=0; l<n; l++ ) if( t.pending[l] == 0 ) heap_push( &t, l );
+	pthread_mutex_init( &t.mu, NULL );
+	pthread_cond_init( &t.cv, NULL );
+	par_run( nthreads, tree_worker, &t );
+	pthread_mutex_destroy( &t.mu );
+	pthread_cond_destroy( &t.cv );
+	aborted = t.aborted;
+	free( t.pending );
+	free( t.heap );
+	free( t.succ_start );
+	free( t.succ );
 	return aborted;
 }

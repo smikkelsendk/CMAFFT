@@ -16,6 +16,7 @@
 #include "pairwise.h"
 #include "spscore.h"
 #include "tree.h"
+#include "parallel.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -141,11 +142,18 @@ typedef struct {
 	/* localcommonsextet_p statics */
 	int *memo, *ct;
 	/* pairalign statics */
-	dp_workspace *ws;
 	int memsave;          /* alg 'M', switched on for good once a group is long */
+	/* the pairaligns, recorded in upstream's order and run afterwards */
+	int ntask, taskcap;
+	int **task;           /* task[t]: mem1 list, -1, mem2 list, -1 */
+} pt_ctx;
+
+/* per-thread buffers of pairalign */
+typedef struct {
+	dp_workspace *ws;
 	double *effarr1, *effarr2;
 	char **pseq1, **pseq2;
-} pt_ctx;
+} pt_scratch;
 
 static void gappick0( char *aseq, const char *seq )
 {
@@ -272,7 +280,31 @@ static int conjuction_noweight( const int *memlist, char **seq, char **aseq, dou
 	return k;
 }
 
+/* Upstream aligns each pair of groups as soon as splitseq gets to it.
+ * Here the pairs are recorded (pairalign) and aligned afterwards
+ * (run_tasks): nothing in splitseq reads what the alignments change (the
+ * sequences it compares are those of the part being split, which is only
+ * aligned after that; nlen is not read), so only the order of alignments
+ * on the same rows matters, and that is kept. */
 static void pairalign( pt_ctx *c, const int *mem1, const int *mem2 )
+{
+	int n1, n2, *t;
+	for( n1=0; mem1[n1] != -1; n1++ ) ;
+	for( n2=0; mem2[n2] != -1; n2++ ) ;
+	if( c->ntask == c->taskcap )
+	{
+		c->taskcap = c->taskcap ? 2 * c->taskcap : 64;
+		c->task = xrealloc( c->task, c->taskcap * sizeof( int * ) );
+	}
+	t = c->task[c->ntask++] = xcalloc( n1 + n2 + 2, sizeof( int ) );
+	memcpy( t, mem1, ( n1 + 1 ) * sizeof( int ) );
+	memcpy( t + n1 + 1, mem2, ( n2 + 1 ) * sizeof( int ) );
+}
+
+/* pairalign of splittbfast.c.  In parallel (par != 0), a pair that would
+ * reallocate the rows or switch to the memsave aligner (both global and
+ * depending on the order of the alignments) returns 1 instead. */
+static int pairalign_run( pt_ctx *c, pt_scratch *w, const int *mem1, const int *mem2, int par )
 {
 	const scoring *sc = c->sc;
 	double (*dyn)[26] = (double (*)[26])sc->n_dis_consweight_multi;
@@ -283,17 +315,19 @@ static void pairalign( pt_ctx *c, const int *mem1, const int *mem2 )
 	len2 = (int)strlen( c->seq[m2] );
 	if( c->alloclen < len1 + len2 )
 	{
+		if( par ) return 1;
 		fprintf( stderr, "\nReallocating.." );
 		c->alloclen = ( len1 + len2 ) + 1000;
 		for( i=0; i<c->njob; i++ ) c->seq[i] = xrealloc( c->seq[i], c->alloclen + 10 + 1 );
 		fprintf( stderr, "done. *alloclen = %d\n", c->alloclen );
 	}
 
-	clus1 = conjuction_noweight( mem1, c->seq, c->pseq1, c->effarr1 );
-	clus2 = conjuction_noweight( mem2, c->seq, c->pseq2, c->effarr2 );
+	clus1 = conjuction_noweight( mem1, c->seq, w->pseq1, w->effarr1 );
+	clus2 = conjuction_noweight( mem2, c->seq, w->pseq2, w->effarr2 );
 
 	if( !c->o->nevermemsave && !c->memsave && ( len1 > 10000 || len2 > 10000 ) )
 	{
+		if( par ) return 1;
 		fprintf( stderr, "\nlen1=%d, len2=%d, Switching to the memsave mode\n", len1, len2 );
 		c->memsave = 1;
 	}
@@ -306,13 +340,105 @@ static void pairalign( pt_ctx *c, const int *mem1, const int *mem2 )
 
 	/* no FFT: splittbfast is never given -F/-G by the script */
 	if( c->memsave )
-		dp_align_profile_memsave( sc, &pa, c->pseq1, c->pseq2, c->effarr1, c->effarr2, clus1, clus2, c->alloclen );
+		dp_align_profile_memsave( sc, &pa, w->pseq1, w->pseq2, w->effarr1, w->effarr2, clus1, clus2, c->alloclen );
 	else if( clus1 == 1 && clus2 == 1 )
-		dp_align11( c->ws, sc, dyn, c->pseq1[0], c->pseq2[0], c->alloclen, 1, 1, '-' );
+		dp_align11( w->ws, sc, dyn, w->pseq1[0], w->pseq2[0], c->alloclen, 1, 1, '-' );
 	else
-		dp_align_profile( c->ws, sc, &pa, c->pseq1, c->pseq2, c->effarr1, c->effarr2, clus1, clus2, c->alloclen );
+		dp_align_profile( w->ws, sc, &pa, w->pseq1, w->pseq2, w->effarr1, w->effarr2, clus1, clus2, c->alloclen );
 
 	c->nlen[m1] = 0.5 * ( c->nlen[m1] + c->nlen[m2] );
+	return 0;
+}
+
+typedef struct {
+	pt_ctx *c;
+	pt_scratch *w;
+	int par;
+} run_ctx;
+
+static int run_task( void *vctx, int tid, int l )
+{
+	run_ctx *r = vctx;
+	const int *mem1 = r->c->task[l], *mem2;
+	for( mem2=mem1; *mem2 != -1; mem2++ ) ;
+	return pairalign_run( r->c, r->w + tid, mem1, mem2 + 1, r->par );
+}
+
+/* Align the recorded pairs: on nthreads threads, each pair after the
+ * last earlier pair that touched any of its rows; if a pair needs one of
+ * the global switches, everything is redone in order on one thread. */
+static void run_tasks( pt_ctx *c, int nthreads )
+{
+	int i, l, k, n = c->ntask, *last, *dep_start, *dep, ndep = 0, depcap = 0;
+	pt_scratch *w;
+	run_ctx r;
+
+	if( nthreads > n ) nthreads = n > 1 ? n : 1;
+	w = xcalloc( nthreads > 1 ? nthreads : 1, sizeof( pt_scratch ) );
+	for( i=0; i<( nthreads > 1 ? nthreads : 1 ); i++ )
+	{
+		w[i].ws = dp_workspace_new();
+		w[i].effarr1 = xcalloc( c->njob, sizeof( double ) );
+		w[i].effarr2 = xcalloc( c->njob, sizeof( double ) );
+		w[i].pseq1 = xcalloc( c->njob, sizeof( char * ) );
+		w[i].pseq2 = xcalloc( c->njob, sizeof( char * ) );
+	}
+	r.c = c;
+	r.w = w;
+	r.par = 0;
+
+	if( nthreads > 1 )
+	{
+		char **save = xcalloc( c->njob, sizeof( char * ) );
+		last = xcalloc( c->njob, sizeof( int ) );
+		dep_start = xcalloc( n+1, sizeof( int ) );
+		dep = NULL;
+		for( i=0; i<c->njob; i++ ) last[i] = -1;
+		for( l=0; l<n; l++ )
+		{
+			const int *p;
+			int sep;
+			dep_start[l] = ndep;
+			for( p=c->task[l], sep=0; sep<2; p++ )   /* both lists */
+			{
+				if( *p == -1 ) { sep++; continue; }
+				if( last[*p] >= 0 )
+				{
+					for( k=dep_start[l]; k<ndep; k++ ) if( dep[k] == last[*p] ) break;
+					if( k == ndep )
+					{
+						if( ndep == depcap ) { depcap = depcap ? 2 * depcap : 256; dep = xrealloc( dep, depcap * sizeof( int ) ); }
+						dep[ndep++] = last[*p];
+					}
+				}
+			}
+			for( p=c->task[l], sep=0; sep<2; p++ )
+			{
+				if( *p == -1 ) { sep++; continue; }
+				last[*p] = l;
+			}
+		}
+		dep_start[n] = ndep;
+		for( i=0; i<c->njob; i++ ) save[i] = strdup( c->seq[i] );
+		r.par = 1;
+		if( par_dag( nthreads, n, dep_start, dep, run_task, &r ) )
+		{
+			for( i=0; i<c->njob; i++ ) strcpy( c->seq[i], save[i] );
+			r.par = 0;
+		}
+		else
+			n = 0;   /* done */
+		for( i=0; i<c->njob; i++ ) free( save[i] );
+		free( save ); free( last ); free( dep_start ); free( dep );
+	}
+	for( l=0; l<n; l++ ) run_task( &r, 0, l );
+
+	for( i=0; i<( nthreads > 1 ? nthreads : 1 ); i++ )
+	{
+		dp_workspace_free( w[i].ws );
+		free( w[i].effarr1 ); free( w[i].effarr2 ); free( w[i].pseq1 ); free( w[i].pseq2 );
+	}
+	free( w );
 }
 
 static void alignparaphiles( pt_ctx *c, int nmem, const int *members )
@@ -880,11 +1006,6 @@ int parttree_run( const parttree_opts *o, const scoring *sc, int njob, char **na
 		c.whichgroup = xcalloc( njob, sizeof( int ) );
 		c.mem1 = xcalloc( njob + 1, sizeof( int ) );
 		c.mem2 = xcalloc( njob + 1, sizeof( int ) );
-		c.ws = dp_workspace_new();
-		c.effarr1 = xcalloc( njob, sizeof( double ) );
-		c.effarr2 = xcalloc( njob, sizeof( double ) );
-		c.pseq1 = xcalloc( njob, sizeof( char * ) );
-		c.pseq2 = xcalloc( njob, sizeof( char * ) );
 
 		if( splitseq( &c, scores, njob, 0, -1 ) < 0 ) rc = -1;
 		fprintf( stderr, "\nDone.\n\n" );
@@ -941,6 +1062,8 @@ int parttree_run( const parttree_opts *o, const scoring *sc, int njob, char **na
 			}
 		}
 
+		run_tasks( &c, par_nthreads( o->nthreads ) );
+
 		/* writeData_reorder_pointer / writeData_pointer */
 		outseq = xcalloc( njob, sizeof( char * ) );
 		for( i=0; i<njob; i++ )
@@ -977,10 +1100,7 @@ int parttree_run( const parttree_opts *o, const scoring *sc, int njob, char **na
 	pairwise_ws_free( c.pw );
 	free( c.memo );
 	free( c.ct );
-	if( c.ws ) dp_workspace_free( c.ws );
-	free( c.effarr1 );
-	free( c.effarr2 );
-	free( c.pseq1 );
-	free( c.pseq2 );
+	for( i=0; i<c.ntask; i++ ) free( c.task[i] );
+	free( c.task );
 	return rc;
 }
