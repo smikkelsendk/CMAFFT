@@ -11,6 +11,7 @@
 #include "scoring.h"
 #include "pairwise.h"
 #include "localhom.h"
+#include "add.h"
 
 typedef struct {
 	pairwise_opts pair;     /* the pairwise stage (between the '_' markers) */
@@ -25,6 +26,10 @@ typedef struct {
 	char *const *treenames; /* --treeout (-t): titles of the sequences; */
 	char **newick;          /* then *newick receives the last guide tree (infile.tree) */
 	int noalign;            /* -T (--retree 0): stop after the guide tree; *aln = NULL */
+	int nadd;               /* -I (--add): the last nadd sequences are added to the
+	                           existing alignment of the others (serial merge) */
+	int keeplength;         /* -Y (--keeplength): drop the columns only the added
+	                           sequences have */
 } tbfast_opts;
 
 void tbfast_opts_default( tbfast_opts *o );
@@ -34,8 +39,11 @@ void tbfast_opts_default( tbfast_opts *o );
  * and sets *aln (nseq malloc'd rows) and *order (leaf order of the guide
  * tree).  With outputhat23, *hat2 receives the distances and *hat3 the
  * constraint table as dvtditr would read them from the hat2/hat3 files;
- * otherwise both are set to NULL. */
+ * otherwise both are set to NULL.  With nadd and keeplength, *deletelist
+ * (if deletelist is not NULL) receives the residues deleted from each added
+ * sequence (add.h); otherwise it is set to NULL.  With nadd, seq[0..nseq-nadd)
+ * must be aligned; their all-gap columns are removed in place (as upstream). */
 int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc, int nseq, char **seq,
-                  char ***aln, int **order, double ***hat2, localhom ***hat3 );
+                  char ***aln, int **order, double ***hat2, localhom ***hat3, add_gappos ***deletelist );
 
 #endif

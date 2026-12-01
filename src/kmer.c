@@ -266,6 +266,85 @@ double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nun
 	return mtx;
 }
 
+/* ---- existing x all (addsingle's ktupledistancematrix) ---------------- */
+
+typedef struct {
+	const kmer_prep *k;
+	kmer_scratch *w;
+	int nseq, norg;
+	double *selfscore;
+	double **imtx, **nmtx;
+} add_ctx;
+
+static void add_self_row( void *vctx, int tid, int i )
+{
+	add_ctx *c = vctx;
+	int *table = c->w->table[tid];
+	const int *p;
+	for( p=c->k->pointt[i]; *p != END_OF_VEC; p++ ) table[*p]++;
+	c->selfscore[i] = (double)common_tuples( table, c->k->pointt[i], c->w->memo[tid], c->w->ct[tid] );
+	for( p=c->k->pointt[i]; *p != END_OF_VEC; p++ ) table[*p] = 0;
+}
+
+static void add_row( void *vctx, int tid, int i )
+{
+	add_ctx *c = vctx;
+	const kmer_prep *k = c->k;
+	int j, *table = c->w->table[tid];
+	const int *p;
+	if( i % 100 == 0 ) fprintf( stderr, "\r% 5d / %d", i+1, c->norg );
+	for( p=k->pointt[i]; *p != END_OF_VEC; p++ ) table[*p]++;
+	for( j=i+1; j<c->nseq; j++ )
+	{
+		double mtxv = (double)common_tuples( table, k->pointt[j], c->w->memo[tid], c->w->ct[tid] );
+		double longer, shorter, lenfac, bunbo, d;
+		if( k->nogaplen[i] > k->nogaplen[j] )
+		{
+			longer = (double)k->nogaplen[i];
+			shorter = (double)k->nogaplen[j];
+		}
+		else
+		{
+			longer = (double)k->nogaplen[j];
+			shorter = (double)k->nogaplen[i];
+		}
+		lenfac = 1.0 / ( shorter / longer * k->lenfacd + k->lenfacb / ( longer + k->lenfacc ) + k->lenfaca );
+		bunbo = c->selfscore[i] < c->selfscore[j] ? c->selfscore[i] : c->selfscore[j];
+		/* maxdist ( = 2 ) * ( 1.0 - mtxv / bunbo ) * lenfac */
+		d = bunbo == 0.0 ? 2.0 : 2.0 * ( 1.0 - mtxv / bunbo ) * lenfac;
+		if( j < c->norg ) c->imtx[i][j-i] = d;
+		else c->nmtx[i][j-c->norg] = d;
+	}
+	for( p=k->pointt[i]; *p != END_OF_VEC; p++ ) table[*p] = 0;
+}
+
+void kmer_distance_add( const scoring *sc, int nseq, int norg, char **seq, double **imtx, double **nmtx,
+                        int *nunknown, int nthreads )
+{
+	kmer_prep k;
+	kmer_scratch w;
+	add_ctx c;
+
+	fprintf( stderr, "\n\nMaking a distance matrix ..\n" );
+	prep_tables( sc, nseq, seq, nunknown, &k );
+	if( *nunknown ) fprintf( stderr, "\nThere are %d ambiguous characters\n", *nunknown );
+	scratch_alloc( &w, par_nthreads( nthreads ), k.tsize, k.maxl );
+	memset( &c, 0, sizeof c );
+	c.k = &k;
+	c.w = &w;
+	c.nseq = nseq;
+	c.norg = norg;
+	c.imtx = imtx;
+	c.nmtx = nmtx;
+	c.selfscore = xcalloc( nseq, sizeof( double ) );
+	par_for( w.nthreads, nseq, add_self_row, &c );
+	par_for( w.nthreads, norg, add_row, &c );
+	free( c.selfscore );
+	scratch_free( &w );
+	prep_free( nseq, &k );
+	fprintf( stderr, "\ndone.\n\n" );
+}
+
 /* ---- nearest earlier sequence (disttbfast's compact tree, step 1) ------ */
 
 double kmer_preferenceval( int ori, int pos, int max )

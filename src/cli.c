@@ -25,6 +25,7 @@
 #include "pairwise.h"
 #include "parttree.h"
 #include "parallel.h"
+#include "kmer.h"
 
 #define CMAFFT_VERSION "v7.526 (cmafft)"
 
@@ -522,10 +523,7 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 			if( norg == 0 )
 				die( "\nThe reference sequence was removed because of ambiguous letters?\n" );
 			if( npair > 10000000 || nlen > 5000 || o->nadd > 500000 )
-			{
 				o->distance = "ktuples";
-				unsupported( "--auto with --addfragments on large inputs (6mer distances)" );
-			}
 			else if( npair > 3000000 || nlen > 5000 )
 			{
 				o->distance = "multi";
@@ -569,7 +567,8 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 		if( !o->pairspecified ) o->distance = "multi";
 		if( strcmp( o->distance, "multi" ) && strcmp( o->distance, "local" ) && strcmp( o->distance, "ktuples" ) )
 			die( "Specify --multipair, --lastmultipair, --lastpair, --localpair, --6merpair, --6mermultipair or --hybridpair" );
-		if( strcmp( o->distance, "multi" ) ) unsupported( "--addfragments/--addlong/--addfull with --localpair or --6merpair" );
+		if( !strcmp( o->distance, "ktuples" ) && o->tuplesize != 6 )
+			unsupported( "--addfragments/--addlong/--addfull with --10merpair" );
 	}
 
 	if( strcmp( o->distance, "ktuples" ) && strcmp( o->distance, "parttree" ) )
@@ -602,7 +601,6 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 	{
 		/* fragment == 0: addarg="-K -I $nadd"; bunkatsuopt=" -B " */
 		if( o->keeplength && ( o->auto_ || o->iterate > 0 ) ) o->iterate = 0;
-		if( strcmp( o->distance, "ktuples" ) ) unsupported( "--add with --localpair/--globalpair/--genafpair" );
 	}
 	else if( o->keeplength )
 		die( "\nThe --keeplength and --mapout options are supported\nonly with --add, --addfragments or --addlong.\n" );
@@ -1020,6 +1018,9 @@ static void tbfast_args_to_opts( const argvec *av, int from, scoring_opts *so, t
 			case 'O': to->outgap = 0; break;
 			case 'u': to->unweighted = 1; break;
 			case 'L': to->legacygapcost = 1; break;
+			case 'I': to->nadd = atoi( v ); i++; break;
+			case 'Y': to->keeplength = 1; break;
+			case 'K': break;   /* addprofile = 0 */
 			default: break;
 		}
 	}
@@ -1042,7 +1043,7 @@ static void keep_input( int n, char ***alnseq, char ***inseq )
 }
 
 static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, char ***aln, int **order,
-                       double ***hat2, localhom ***hat3 )
+                       double ***hat2, localhom ***hat3, add_gappos ***deletelist )
 {
 	argvec av = { 0, 0, NULL };
 	scoring_opts sop, so;
@@ -1074,6 +1075,12 @@ static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, ch
 	av_words( &av, buf );
 	av_words( &av, o->legacygapopt );
 	if( strcmp( o->distance, "global" ) ) av_words( &av, o->termgapopt );
+	if( o->nadd > 0 )
+	{
+		snprintf( buf, sizeof buf, "-K -I %d", o->nadd );   /* $addarg */
+		av_words( &av, buf );
+		if( o->keeplength ) av_words( &av, "-Y" );        /* $add2ndhalfarg */
+	}
 	snprintf( buf, sizeof buf, "-C %d", o->numthreadstb );
 	av_words( &av, buf );
 	av_words( &av, o->weightopt );
@@ -1110,7 +1117,7 @@ static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, ch
 	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, nseq, seq ) ) exit( 1 );
 	*seqtype = tseqtype;
-	rc = tbfast_align( &to, &scpair, &sc, nseq, seq, aln, order, hat2, hat3 );
+	rc = tbfast_align( &to, &scpair, &sc, nseq, seq, aln, order, hat2, hat3, deletelist );
 	return rc;
 }
 
@@ -1153,11 +1160,32 @@ static void addsingle_args_to_opts( const argvec *av, scoring_opts *so, addsingl
 	if( ao->fastathreshold < 0.0001 ) ao->constraint = 0;
 }
 
-/* --addfragments / --addfull / --addlong with the default "multi" pair mode:
+/* --add*: the existing sequences must form an alignment (pairlocalalign()) */
+static int add_check_aligned( int nseq, int nadd, char **seq )
+{
+	int i;
+	for( i=nseq-nadd-1; i>0; i-- )
+		if( strlen( seq[i] ) != strlen( seq[0] ) )
+		{
+			fprintf( stderr, "#################################################################################\n" );
+			fprintf( stderr, "# ERROR!                                                                       \n" );
+			fprintf( stderr, "# For the --add option, the original%4d sequences must be aligned              \n", nseq-nadd );
+			fprintf( stderr, "#################################################################################\n" );
+			return -1;
+		}
+	return 0;
+}
+
+/* --addfragments / --addlong / --addfull.  With the default "multi" pair mode:
  *   dndpre -y hat2 $model -M 2 $addarg -C $numthreads $seqtype $model -g $lexp -f $lgop -h $laof $usenaivepairscore
  *   pairlocalalign $localparam $addarg -C $numthreads $seqtype $model -g $lexp -f $lgop -Q $spfactor -h $laof -Y $usenaivepairscore
  *   addsingle -Q 100 $legacygapopt -d -O $addsinglearg $addarg $add2ndhalfarg -C $numthreads $weightopt
- *     $seqtype $model -f -$gop -h $aof $param_fft $localparam $treealg */
+ *     $seqtype $model -f -$gop -h $aof $param_fft $localparam $treealg
+ * --localpair: all pairs, and addsingle without -d:
+ *   pairlocalalign $localparam $addarg -C $numthreads $seqtype $model -g $lexp -f $lgop -Q $spfactor -h $laof -L $usenaivepairscore
+ *   addsingle -Q 100 $legacygapopt -O ... (as above)
+ * --6merpair: addsingle computes 6-mer distances itself ($localparam is empty):
+ *   addsingle -Q 100 $legacygapopt -W $tuplesize -O ... (as above) */
 static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq, char ***aln, int **order,
                           add_gappos ***deletelist )
 {
@@ -1166,15 +1194,19 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 	scoring_opts so;
 	scoring sc;
 	int maxdist, naive = 0, i, rc, nadd = o->nadd, norg = nseq - o->nadd;
-	double **iscore, **dist, **nscore;
-	localhom **lh, **lhr;
+	int multi = !strcmp( o->distance, "multi" ), ktuples = !strcmp( o->distance, "ktuples" );
+	double **iscore = NULL, **dist, **nscore = NULL;
+	localhom **lh, **lhr = NULL;
 	pairwise_opts po;
 	addsingle_opts ao;
 	char st;
 
 	snprintf( addarg, sizeof addarg, "-K -I %d%s", nadd, o->fragment == 1 ? " -g -0.01" : "" );
-	snprintf( localparam, sizeof localparam, "-l %s", o->weighti );
+	if( ktuples ) localparam[0] = 0;
+	else snprintf( localparam, sizeof localparam, "-l %s", o->weighti );
 
+	if( multi )
+	{
 	/* dndpre (the added sequences are ignored) */
 	av_push( &av, "dndpre" );
 	av_words( &av, "-y hat2" );
@@ -1202,8 +1234,11 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 			exit( 1 );
 		}
 	iscore = refine_distance_matrix_ex( &sc, norg, seq, maxdist, naive, o->numthreads );
+	}
 
-	/* pairlocalalign -Y */
+	if( !ktuples )
+	{
+	/* pairlocalalign -Y (multi) or -L (local) */
 	av_push( &av, "pairlocalalign" );
 	av_words( &av, localparam );
 	av_words( &av, addarg );
@@ -1211,7 +1246,8 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 	av_words( &av, buf );
 	av_words( &av, o->seqtype );
 	av_words( &av, o->sbstmodel ); av_words( &av, o->kappa ); av_words( &av, o->fmodel ); av_words( &av, o->nmodel );
-	snprintf( buf, sizeof buf, "-g %s -f %s -Q %s -h %s -Y %s", o->lexp, o->lgop, o->spfactor, o->laof, o->usenaivepairscore );
+	snprintf( buf, sizeof buf, "-g %s -f %s -Q %s -h %s %s %s", o->lexp, o->lgop, o->spfactor, o->laof, multi ? "-Y" : "-L",
+	          o->usenaivepairscore );
 	av_words( &av, buf );
 	st = *seqtype;
 	pair_args_to_opts( &av, 1, av.n, &so, &po, &st );
@@ -1220,22 +1256,43 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, nseq, seq ) ) exit( 1 );
 	if( scoring_check_alphabet( &sc, nseq, seq ) ) exit( 1 );
-	dist = xmalloc( ( norg > 0 ? norg : 1 ) * sizeof( double * ) );
-	for( i=0; i<norg; i++ ) dist[i] = xmalloc( ( nadd > 0 ? nadd : 1 ) * sizeof( double ) );
-	lh = lh_rect_new( norg, nadd );
 	po.alg = PAIRWISE_LOCAL;
-	pairwise_add( &po, &sc, nseq, nadd, seq, dist, lh );
-	nscore = rectmtx_hat2_roundtrip( dist, norg, nadd );
-	lhr = po.store_localhom ? lh_rect_hat3_roundtrip( lh, norg, nadd ) : lh_rect_new( norg, nadd );
-	lh_rect_free( lh, norg, nadd );
-	for( i=0; i<norg; i++ ) free( dist[i] );
-	free( dist );
+	if( multi )
+	{
+		dist = xmalloc( ( norg > 0 ? norg : 1 ) * sizeof( double * ) );
+		for( i=0; i<norg; i++ ) dist[i] = xmalloc( ( nadd > 0 ? nadd : 1 ) * sizeof( double ) );
+		lh = lh_rect_new( norg, nadd );
+		pairwise_add( &po, &sc, nseq, nadd, seq, dist, lh );
+		nscore = rectmtx_hat2_roundtrip( dist, norg, nadd );
+		lhr = po.store_localhom ? lh_rect_hat3_roundtrip( lh, norg, nadd ) : lh_rect_new( norg, nadd );
+		lh_rect_free( lh, norg, nadd );
+		for( i=0; i<norg; i++ ) free( dist[i] );
+		free( dist );
+	}
+	else
+	{
+		if( add_check_aligned( nseq, nadd, seq ) ) exit( 1 );   /* pairlocalalign() */
+		dist = halfmtx_alloc( nseq );
+		lh = lh_table_new( nseq );
+		pairwise_all( &po, &sc, nseq, seq, dist, lh );
+		iscore = halfmtx_hat2_roundtrip( dist, nseq );
+		lhr = po.store_localhom ? lh_full_hat3_roundtrip( lh, nseq ) : lh_rect_new( nseq, nseq );
+		lh_table_free( lh, nseq );
+		halfmtx_free( dist, nseq );
+	}
+	}
 
 	/* addsingle -d */
 	av_push( &av, "addsingle" );
 	av_words( &av, "-Q 100" );
 	av_words( &av, o->legacygapopt );
-	av_words( &av, "-d -O" );
+	if( multi ) av_words( &av, "-d" );
+	if( ktuples )
+	{
+		snprintf( buf, sizeof buf, "-W %d", o->tuplesize );
+		av_words( &av, buf );
+	}
+	av_words( &av, "-O" );
 	if( o->fragment == -1 || o->fragment == -2 ) av_words( &av, "-V" );   /* $addsinglearg */
 	av_words( &av, addarg );
 	if( o->keeplength ) av_words( &av, "-Y" );
@@ -1257,12 +1314,28 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 	*seqtype = st;
 	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, nseq, seq ) ) exit( 1 );
+	if( ktuples )   /* ktupledistancematrix, inside addsingle */
+	{
+		int nunknown;
+		if( scoring_check_alphabet( &sc, nseq, seq ) ) exit( 1 );
+		if( add_check_aligned( nseq, nadd, seq ) ) exit( 1 );
+		iscore = halfmtx_alloc( norg );
+		nscore = xmalloc( ( norg > 0 ? norg : 1 ) * sizeof( double * ) );
+		for( i=0; i<norg; i++ ) nscore[i] = xmalloc( ( nadd > 0 ? nadd : 1 ) * sizeof( double ) );
+		kmer_distance_add( &sc, nseq, norg, seq, iscore, nscore, &nunknown, o->numthreads );
+	}
 	rc = addsingle_align( &ao, &sc, nseq, seq, iscore, nscore, ao.constraint ? lhr : NULL, aln, order, deletelist );
 
-	halfmtx_free( iscore, norg );
-	for( i=0; i<norg; i++ ) free( nscore[i] );
-	free( nscore );
-	lh_rect_free( lhr, norg, nadd );
+	if( nscore )
+	{
+		halfmtx_free( iscore, norg );
+		for( i=0; i<norg; i++ ) free( nscore[i] );
+		free( nscore );
+	}
+	else
+		halfmtx_free( iscore, nseq );
+	if( multi ) lh_rect_free( lhr, norg, nadd );
+	else if( lhr ) lh_rect_free( lhr, nseq, nseq );
 	return rc;
 }
 
@@ -1483,7 +1556,7 @@ int main( int argc, char **argv )
 		memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
 		o.treenames = in.name;
-		rc = run_tbfast( &o, &seqtype, in.n, in.seq, &alnseq, &order, &hat2, &hat3 );
+		rc = run_tbfast( &o, &seqtype, in.n, in.seq, &alnseq, &order, &hat2, &hat3, o.anysymbol ? &deletelist : NULL );
 		if( rc != 0 ) exit( 1 );
 		if( o.iterate > 0 )
 			iterative_refinement( &o, seqtype, in.n, &alnseq, &order, hat2, hat3 );   /* consumes hat2 */

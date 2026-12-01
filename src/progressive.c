@@ -175,40 +175,6 @@ static int gather( const int *members, char **aseq, char **mseq, double *peff, c
 	return k;
 }
 
-/* --add: which merges to do (disttbfast's mergeoralign).  'n': both sides
- * are already aligned, skip; '2': side 1 consists of added sequences only,
- * insert it into the alignment of side 0; 'w': both sides consist of added
- * sequences, an ordinary merge.  ('1' cannot occur: added sequences have
- * the highest numbers.) */
-static void merge_plan( int nseq, int nadd, const guide_step *steps, int **members, char *mergeoralign )
-{
-	int l, k, j, side;
-	for( l=0; l<nseq-1; l++ ) mergeoralign[l] = 'n';
-	for( l=0; l<nseq-1; l++ )
-	{
-		const int *mem[2];
-		int leaf[2][2], single[2], onlyadd[2];
-		for( side=0; side<2; side++ )
-		{
-			leaf[side][0] = steps[l].member[side]; leaf[side][1] = -1;
-			mem[side] = steps[l].child[side] == -1 ? leaf[side] : members[steps[l].child[side]];
-			for( k=0; mem[side][k]>-1; k++ ) ;
-			single[side] = ( k == 1 ) ? mem[side][0] : -1;
-			for( k=0; mem[side][k]>-1; k++ ) if( mem[side][k] < nseq-nadd ) break;
-			onlyadd[side] = ( mem[side][k] == -1 );   /* includemember( mem, addmem ) */
-		}
-		/* samemembern( mem, {j}, 1 ) for each added sequence j */
-		for( j=nseq-nadd; j<nseq; j++ )
-		{
-			if( single[0] == j ) mergeoralign[l] = mergeoralign[l] != 'n' ? 'w' : '1';
-			else if( single[1] == j ) mergeoralign[l] = mergeoralign[l] != 'n' ? 'w' : '2';
-		}
-		if( onlyadd[0] && onlyadd[1] ) mergeoralign[l] = 'w';
-		else if( onlyadd[0] ) mergeoralign[l] = '1';
-		else if( onlyadd[1] ) mergeoralign[l] = '2';
-	}
-}
-
 /* Scratch memory of one thread of merge_along_tree. */
 typedef struct {
 	dp_workspace *ws;
@@ -634,7 +600,7 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		if( nadd )
 		{
 			int **members = guide_tree_members( nseq, steps );
-			merge_plan( nseq, nadd, steps, members, mergeoralign );
+			add_merge_plan( nseq, nadd, steps, members, mergeoralign );
 			guide_tree_members_free( nseq, members );
 			for( i=norg; i<nseq; i++ ) strip_gaps( bseq[i], seq[i] );
 			add_commongappick( norg, seq );   /* in place, as upstream */

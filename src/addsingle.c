@@ -343,6 +343,8 @@ typedef struct {
 	dp_workspace *ws;
 	lh_impmtx imp;          /* Salignmm.c's impmtx, kept across calls */
 	char alg;               /* 'A', or 'M' once a group is very long */
+	int full;               /* constraint table is full (njobc x njobc), not "_one" */
+	int nlenmax;            /* longest input row (calcimportance's buffer) */
 } ctx;
 
 /* fastconjuction_noname */
@@ -377,13 +379,15 @@ static void treebase( ctx *c, int nseq, int *nlen, char **aseq, const char *merg
 	if( o->constraint )
 	{
 		shrink = xcalloc( nseq, sizeof( localhom ** ) );
-		for( i=0; i<nseq; i++ ) shrink[i] = xcalloc( 1, sizeof( localhom * ) );
-		/* dontcalcimportance_firstone */
-		for( i=0; i<nseq-1; i++ )
-		{
-			localhom *p;
-			for( p=lhc[i]; p; p=p->next ) p->importance = p->opt * 0.5;
-		}
+		for( i=0; i<nseq; i++ ) shrink[i] = xcalloc( c->full ? nseq : 1, sizeof( localhom * ) );
+		if( c->full )
+			lh_full_calc_importance( nseq, effarr, aseq, lhc, c->nlenmax );
+		else   /* dontcalcimportance_firstone */
+			for( i=0; i<nseq-1; i++ )
+			{
+				localhom *p;
+				for( p=lhc[i]; p; p=p->next ) p->importance = p->opt * 0.5;
+			}
 	}
 	for( i=0; i<nseq-1; i++ ) alreadyaligned[i] = 1;
 	alreadyaligned[nseq-1] = 0;
@@ -451,7 +455,9 @@ static void treebase( ctx *c, int nseq, int *nlen, char **aseq, const char *merg
 				fprintf( stderr, "alg = M is not supported with constraint\n" );
 				exit( 1 );
 			}
-			/* fastshrinklocalhom_one */
+			if( c->full )
+				lh_full_shrink( topol[l][0], topol[l][1], lhc, shrink );
+			else   /* fastshrinklocalhom_one */
 			for( ip1=topol[l][0], k1=0; *ip1!=-1; ip1++, k1++ )
 				for( ip2=topol[l][1], k2=0; *ip2!=-1; ip2++, k2++ )
 				{
@@ -1122,6 +1128,8 @@ int addsingle_align( const addsingle_opts *o, const scoring *sc, int njob, char 
 	c.sc = sc;
 	c.ws = dp_workspace_new();
 	c.alg = 'A';
+	c.full = ( nscore == NULL );
+	c.nlenmax = nlenmax;
 
 	alnleninnode = xcalloc( norg, sizeof( int ) );
 	nogaplen = xcalloc( njobc, sizeof( int ) );
@@ -1155,7 +1163,9 @@ int addsingle_align( const addsingle_opts *o, const scoring *sc, int njob, char 
 	if( o->constraint )
 	{
 		lhc = xcalloc( njobc, sizeof( localhom * ) );
-		for( i=0; i<njobc; i++ ) lhc[i] = xcalloc( 1, sizeof( localhom ) );
+		for( i=0; i<njobc; i++ ) lhc[i] = xcalloc( c.full ? njobc : 1, sizeof( localhom ) );
+		/* struct copies: the heads are copied, the rest of each list is shared (as upstream) */
+		if( c.full ) for( i=0; i<norg; i++ ) for( j=0; j<norg; j++ ) lhc[i][j] = lh[i][j];
 	}
 
 	topolc = xcalloc( njobc, sizeof( int ** ) );
@@ -1183,10 +1193,16 @@ int addsingle_align( const addsingle_opts *o, const scoring *sc, int njob, char 
 		/* mtxcpy + the distances to the added sequence */
 		iscorec = halfmtx_alloc( njobc );
 		for( i=0; i<norg-1; i++ ) for( j=i+1; j<norg; j++ ) iscorec[i][j-i] = iscore[i][j-i];
-		for( i=0; i<norg; i++ ) iscorec[i][norg-i] = nscore[i][iadd];
+		for( i=0; i<norg; i++ ) iscorec[i][norg-i] = nscore ? nscore[i][iadd] : iscore[i][norg+iadd-i];
 
 		nlenc[norg] = nlen[norg+iadd];
-		if( o->constraint )
+		if( o->constraint && c.full )
+			for( i=0; i<norg; i++ )
+			{
+				lhc[i][norg] = lh[i][norg+iadd];
+				lhc[norg][i] = lh[norg+iadd][i];
+			}
+		else if( o->constraint )
 			for( i=0; i<norg; i++ ) lhc[i][0] = lh[i][iadd];
 
 		neighbor = addonetip( njobc, topolc, lenc, iscorec, &t, alnleninnode, nogaplen, o->sueff );

@@ -10,6 +10,12 @@
  * nthreads threads (parallel.h). */
 double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nunknown, int nthreads );
 
+/* addsingle -W 6 (--addfragments --6merpair): distances of the existing
+ * sequences i < norg to every other sequence: imtx (halfmtx.h, norg x
+ * norg) for j < norg, nmtx[i][j-norg] for the added ones. */
+void kmer_distance_add( const scoring *sc, int nseq, int norg, char **seq, double **imtx, double **nmtx,
+                        int *nunknown, int nthreads );
+
 /* Compact guide tree, step 1 (disttbfast with "very compact" / --large):
  * for each sequence i the nearest earlier sequence nearest[i] < i by 6-mer
  * distance and that distance mindist[i] (nearest[0] = -1).  Ties go to the

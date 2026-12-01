@@ -13,6 +13,7 @@
 
 #include "scoring.h"
 #include "dpalign.h"
+#include "tree.h"
 
 /* commongappick(): drop the columns in which all n sequences have '-' */
 void add_commongappick( int n, char **seq );
@@ -62,5 +63,12 @@ typedef struct { int pos, len; } add_gappos;
  * sequence, the deletions, terminated by pos == -1.  Returns the number of
  * columns removed. */
 int add_deletenewinsertions_whole( int on, int an, char **oseq, char **aseq, add_gappos **deletelist );
+
+/* --add: which merges of the guide tree to do (disttbfast's and tbfast's
+ * mergeoralign, one entry per step).  'n': both sides are already
+ * aligned, skip; '2': side 1 consists of added sequences only, insert it
+ * into the alignment of side 0; 'w': both sides consist of added
+ * sequences, an ordinary merge.  members: guide_tree_members(). */
+void add_merge_plan( int nseq, int nadd, const guide_step *steps, int **members, char *mergeoralign );
 
 #endif

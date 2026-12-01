@@ -509,3 +509,140 @@ void lh_imp_free( lh_impmtx *im )
 	im->m = NULL;
 	im->alloclen = 0;
 }
+
+/* ---- full tables (addsingle without -d) -------------------------------- */
+
+localhom **lh_full_hat3_roundtrip( localhom **t, int n )
+{
+	localhom **r = lh_rect_new( n, n );
+	int i, j, **cnt = xcalloc( n, sizeof( int * ) );
+	localhom *tmpptr1 = NULL, *tmpptr2 = NULL;
+	char buf[512];
+
+	for( i=0; i<n; i++ ) cnt[i] = xcalloc( n, sizeof( int ) );
+	for( i=0; i<n-1; i++ ) for( j=i; j<n; j++ )
+	{
+		localhom *p;
+		for( p=t[i]+(j-i); p; p=p->next )
+		{
+			int ii, jj, overlapaa, start1, end1, start2, end2;
+			double opt;
+			char infor[100];
+			if( p->opt == -1.0 ) continue;
+			/* pairlocalalign: "%d %d %d %7.5f %d %d %d %d h" */
+			snprintf( buf, sizeof buf, "%d %d %d %7.5f %d %d %d %d h\n", i, j, p->overlapaa, p->opt,
+			          p->start1, p->end1, p->start2, p->end2 );
+			/* addsingle: readlocalhomtable */
+			sscanf( buf, "%d %d %d %lf %d %d %d %d %s", &ii, &jj, &overlapaa, &opt, &start1, &end1, &start2, &end2, infor );
+			if( jj <= ii )
+			{
+				fprintf( stderr, "Check hat3.  The first sequence must be younger than the second one.\n" );
+				exit( 1 );
+			}
+			if( cnt[ii][jj]++ > 0 )
+			{
+				tmpptr1->next = xcalloc( 1, sizeof( localhom ) );
+				tmpptr1 = tmpptr1->next;
+				tmpptr1->next = NULL;
+			}
+			else
+				tmpptr1 = r[ii]+jj;
+			tmpptr1->start1 = start1;
+			tmpptr1->start2 = start2;
+			tmpptr1->end1 = end1;
+			tmpptr1->end2 = end2;
+			tmpptr1->opt = ( opt + 0.00 ) / 5.8 * 600;
+			tmpptr1->overlapaa = overlapaa;
+			tmpptr1->korh = *infor;
+
+			if( cnt[jj][ii]++ > 0 )
+			{
+				tmpptr2->next = xcalloc( 1, sizeof( localhom ) );
+				tmpptr2 = tmpptr2->next;
+				tmpptr2->next = NULL;
+			}
+			else
+				tmpptr2 = r[jj]+ii;
+			tmpptr2->start2 = start1;
+			tmpptr2->start1 = start2;
+			tmpptr2->end2 = end1;
+			tmpptr2->end1 = end2;
+			tmpptr2->opt = ( opt + 0.00 ) / 5.8 * 600;
+			tmpptr2->overlapaa = overlapaa;
+			tmpptr2->korh = *infor;
+		}
+	}
+	for( i=0; i<n; i++ ) free( cnt[i] );
+	free( cnt );
+	return r;
+}
+
+void lh_full_calc_importance( int nseq, const double *eff, char **seq, localhom **t, int nlenmax )
+{
+	int i, j, pos, len;
+	double *importance = xcalloc( nlenmax > 0 ? nlenmax : 1, sizeof( double ) );
+	double *ieff = xcalloc( nseq, sizeof( double ) ), totaleff = 0.0, tmpdouble;
+	localhom *tmpptr;
+
+	for( i=0; i<nseq; i++ )
+	{
+		if( seqlen( seq[i] ) == 0 ) ieff[i] = 0.0;
+		else ieff[i] = eff[i];
+		totaleff += ieff[i];
+	}
+	for( i=0; i<nseq; i++ ) ieff[i] /= totaleff;
+
+	for( i=0; i<nseq; i++ )
+	{
+		for( pos=0; pos<nlenmax; pos++ ) importance[pos] = 0.0;
+		for( j=0; j<nseq; j++ )
+		{
+			if( i == j ) continue;
+			for( tmpptr = t[i]+j; tmpptr; tmpptr=tmpptr->next )
+			{
+				if( tmpptr->opt == -1 ) continue;
+				for( pos=tmpptr->start1; pos<=tmpptr->end1; pos++ ) importance[pos] += ieff[j];
+			}
+		}
+		for( j=0; j<nseq; j++ )
+		{
+			if( i == j ) continue;
+			if( t[i][j].opt == -1.0 ) continue;
+			for( tmpptr = t[i]+j; tmpptr; tmpptr=tmpptr->next )
+			{
+				if( tmpptr->opt == -1.0 ) continue;
+				tmpdouble = 0.0;
+				len = 0;
+				for( pos=tmpptr->start1; pos<=tmpptr->end1; pos++ )
+				{
+					tmpdouble += importance[pos];
+					len++;
+				}
+				tmpdouble /= (double)len;
+				tmpptr->importance = tmpdouble * tmpptr->opt;
+			}
+		}
+	}
+
+	for( i=0; i<nseq-1; i++ ) for( j=i+1; j<nseq; j++ )
+	{
+		localhom *tmpptr1 = t[i]+j, *tmpptr2 = t[j]+i;
+		for( ; tmpptr1 && tmpptr2; tmpptr1 = tmpptr1->next, tmpptr2 = tmpptr2->next )
+		{
+			double imp;
+			if( tmpptr1->opt == -1.0 || tmpptr2->opt == -1.0 ) continue;
+			imp = 0.5 * ( tmpptr1->importance + tmpptr2->importance );
+			tmpptr1->importance = tmpptr2->importance = imp;
+		}
+	}
+	free( importance );
+	free( ieff );
+}
+
+void lh_full_shrink( const int *mem1, const int *mem2, localhom **t, localhom ***shrink )
+{
+	int k1, k2, m1, m2;
+	for( k1=0; ( m1 = mem1[k1] ) != -1; k1++ )
+		for( k2=0; ( m2 = mem2[k2] ) != -1; k2++ )
+			shrink[k1][k2] = ( t[m1][m2].opt == -1 ) ? NULL : t[m1]+m2;
+}

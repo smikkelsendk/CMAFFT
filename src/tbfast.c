@@ -39,6 +39,8 @@ void tbfast_opts_default( tbfast_opts *o )
 	o->noalign = 0;
 	o->treenames = NULL;
 	o->newick = NULL;
+	o->nadd = 0;
+	o->keeplength = 0;
 }
 
 /* fastconjuction_noname */
@@ -80,6 +82,8 @@ typedef struct {
 	localhom **lh;
 	int **members;
 	double ***cpmxhist;
+	const char *mergeoralign;                /* --add (serial only) */
+	int *gaplen, *gapmap, *alreadyaligned;
 	tb_thread *th;
 } tb_ctx;
 
@@ -97,9 +101,13 @@ static int tb_step( void *vctx, int tid, int l )
 	const int *mem0 = st->child[0] == -1 ? leaf0 : c->members[st->child[0]];
 	const int *mem1 = st->child[1] == -1 ? leaf1 : c->members[st->child[1]];
 	int len1 = (int)strlen( aseq[m1] ), len2 = (int)strlen( aseq[m2] );
-	int clus1, clus2, alloclen, i;
+	int clus1, clus2, alloclen, i, len1nocommongap;
 	double orieff1, orieff2, dumdb = 0.0;
 	dp_profile_args pa;
+	char moa = c->mergeoralign ? c->mergeoralign[l] : 'a';
+	char gapchar = ( moa == '1' || moa == '2' ) ? '=' : '-';   /* newgapstr */
+
+	if( moa == 'n' ) return 0;
 
 	if( c->parallel )
 	{
@@ -131,6 +139,12 @@ static int tb_step( void *vctx, int tid, int l )
 				aseq[i] = realloc( aseq[i], *c->alloclen + 10 );
 				if( !aseq[i] ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
 			}
+			if( c->gaplen )
+			{
+				c->gaplen = realloc( c->gaplen, ( *c->alloclen + 10 ) * sizeof( int ) );
+				c->gapmap = realloc( c->gapmap, ( *c->alloclen + 10 ) * sizeof( int ) );
+				if( !c->gaplen || !c->gapmap ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
+			}
 			fprintf( stderr, "done. *alloclen = %d\n", *c->alloclen );
 		}
 		alloclen = *c->alloclen;
@@ -138,6 +152,22 @@ static int tb_step( void *vctx, int tid, int l )
 
 	clus1 = gather( mem0, aseq, t->mseq1, t->effarr1, c->eff, o->minimumweight, &orieff1 );
 	clus2 = gather( mem1, aseq, t->mseq2, t->effarr2, c->eff, o->minimumweight, &orieff2 );
+
+	/* --add: the existing alignment loses its all-gap columns for the
+	 * merge (before the constraints are mapped to columns); they are put
+	 * back afterwards */
+	len1nocommongap = len1;
+	if( moa == '1' )
+	{
+		add_findcommongaps( clus2, t->mseq2, c->gapmap );
+		add_commongappick( clus2, t->mseq2 );
+	}
+	else if( moa == '2' )
+	{
+		add_findcommongaps( clus1, t->mseq1, c->gapmap );
+		add_commongappick( clus1, t->mseq1 );
+		len1nocommongap = (int)strlen( t->mseq1[0] );
+	}
 
 	if( l < 1000 || l % 100 == 0 ) fprintf( stderr, "\rSTEP % 5d /%d ", l+1, c->nseq-1 );
 
@@ -151,6 +181,7 @@ static int tb_step( void *vctx, int tid, int l )
 	pa.orieff1 = orieff1;
 	pa.orieff2 = orieff2;
 	pa.legacygapcost = o->legacygapcost;
+	pa.gapchar = gapchar;
 
 	if( c->lh )
 	{
@@ -165,18 +196,37 @@ static int tb_step( void *vctx, int tid, int l )
 		pa.impmatch = &dumdb;
 	}
 	dp_align_profile( t->ws, sc, &pa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, alloclen );
+
+	if( moa == '1' )   /* cannot happen: the added sequences have the highest numbers */
+	{
+		fprintf( stderr, "Check source!!\n" );
+		exit( 1 );
+	}
+	if( moa == '2' )
+	{
+		int gapmaplen = (int)strlen( t->mseq1[0] ) - len1nocommongap + len1, m;
+		add_adjustgapmap( gapmaplen, c->gapmap, t->mseq1[0] );
+		add_restorecommongaps( c->nseq, c->nseq-(clus1+clus2), aseq, mem0, mem1, c->gapmap, alloclen, '-' );
+		add_findnewgaps( clus1, 0, t->mseq1, c->gaplen );
+		add_insertnewgaps( t->ws, sc, c->nseq, c->alreadyaligned, aseq, mem0, mem1, c->gaplen, c->gapmap, alloclen,
+		                   'A', '-', o->legacygapcost );
+		add_eq2dash( t->mseq1, clus1 );
+		add_eq2dash( t->mseq2, clus2 );
+		for( i=0; (m=mem1[i])>-1; i++ ) c->alreadyaligned[m] = 1;
+	}
 	return 0;
 }
 
 /* treebase() with constraint == 2, alg 'A' */
 static void merge_along_tree( const tbfast_opts *o, const scoring *sc, int nseq, char **aseq, int *alloclen,
-                              const guide_step *steps, const double *eff, localhom **lh )
+                              const guide_step *steps, const double *eff, localhom **lh, const char *mergeoralign )
 {
 	tb_ctx c;
 	int nthreads = par_nthreads( o->nthreads ), nsteps = nseq - 1, l, i, t;
 	int *child0, *child1;
 
 	if( nthreads > nseq / 2 ) nthreads = nseq / 2 > 1 ? nseq / 2 : 1;
+	if( o->nadd ) nthreads = 1;   /* upstream: nthreadtb > 0 && nadd == 0 */
 
 	memset( &c, 0, sizeof c );
 	c.o = o;
@@ -191,6 +241,14 @@ static void merge_along_tree( const tbfast_opts *o, const scoring *sc, int nseq,
 	c.cpmxhist = xcalloc( nseq, sizeof( double ** ) );
 	c.members = guide_tree_members( nseq, steps );
 	c.parallel = nthreads > 1;
+	c.mergeoralign = mergeoralign;
+	if( o->nadd )
+	{
+		c.gaplen = xcalloc( *alloclen+10, sizeof( int ) );
+		c.gapmap = xcalloc( *alloclen+10, sizeof( int ) );
+		c.alreadyaligned = xcalloc( nseq, sizeof( int ) );
+		for( i=0; i<nseq; i++ ) c.alreadyaligned[i] = ( i < nseq - o->nadd );
+	}
 	c.th = xcalloc( nthreads, sizeof( tb_thread ) );
 	for( t=0; t<nthreads; t++ )
 	{
@@ -237,6 +295,9 @@ static void merge_along_tree( const tbfast_opts *o, const scoring *sc, int nseq,
 	}
 	free( c.th );
 	free( c.rowcap );
+	free( c.gaplen );
+	free( c.gapmap );
+	free( c.alreadyaligned );
 	for( l=0; l<nsteps; l++ ) dp_profile_cache_free( c.cpmxhist[l] );
 	free( c.cpmxhist );
 	guide_tree_members_free( nseq, c.members );
@@ -262,9 +323,11 @@ static int check_alphabet( const scoring *sc, int nseq, char **seq )
 }
 
 int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc, int nseq, char **seq,
-                  char ***alnout, int **orderout, double ***hat2, localhom ***hat3 )
+                  char ***alnout, int **orderout, double ***hat2, localhom ***hat3, add_gappos ***deletelist )
 {
 	int i, maxlen = 0, alloclen, constraint = o->fastathreshold >= 0.0001;
+	int nadd = o->nadd, norg = nseq - o->nadd;
+	char *mergeoralign = NULL, *originalgaps = NULL;
 	double **dist, *eff;
 	localhom **lh = NULL;
 	guide_step *steps;
@@ -275,6 +338,7 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	*orderout = NULL;
 	*hat2 = NULL;
 	*hat3 = NULL;
+	if( deletelist ) *deletelist = NULL;
 	for( i=0; i<nseq; i++ )
 	{
 		int l = (int)strlen( seq[i] );
@@ -297,6 +361,18 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 		return 0;
 	}
 	if( check_alphabet( scpair, nseq, seq ) ) return -1;
+	if( nadd )   /* pairlocalalign() checks first */
+	{
+		for( i=norg-1; i>0; i-- )
+			if( strlen( seq[i] ) != strlen( seq[0] ) )
+			{
+				fprintf( stderr, "#################################################################################\n" );
+				fprintf( stderr, "# ERROR!                                                                       \n" );
+				fprintf( stderr, "# For the --add option, the original%4d sequences must be aligned              \n", norg );
+				fprintf( stderr, "#################################################################################\n" );
+				return -1;
+			}
+	}
 
 	dist = halfmtx_alloc( nseq );
 	if( constraint ) lh = lh_table_new( nseq );
@@ -316,6 +392,12 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 		}
 	}
 
+	if( nadd && o->keeplength )
+	{
+		originalgaps = xcalloc( maxlen+1, 1 );
+		add_recordoriginalgaps( originalgaps, norg, seq );
+	}
+
 	steps = xcalloc( (size_t)nseq - 1, sizeof( guide_step ) );
 	order = xcalloc( nseq, sizeof( int ) );
 	eff = xcalloc( nseq, sizeof( double ) );
@@ -333,6 +415,7 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	guide_tree_leaf_order( nseq, steps, order );
 	if( o->noalign )
 	{
+		free( originalgaps );
 		lh_table_free( lh, nseq );
 		free( steps );
 		free( eff );
@@ -342,7 +425,10 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	if( o->unweighted )
 		for( i=0; i<nseq; i++ ) eff[i] = 1.0;
 	else
+	{
 		guide_tree_weights( nseq, steps, eff );
+		for( i=norg; i<nseq; i++ ) eff[i] /= (double)100;
+	}
 
 	alloclen = maxlen*2+1;
 	bseq = xcalloc( nseq, sizeof( char * ) );
@@ -351,12 +437,49 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 		const char *p;
 		char *q;
 		bseq[i] = xcalloc( alloclen + 10, 1 );
+		if( nadd && i < norg ) continue;
 		for( p=seq[i], q=bseq[i]; *p; p++ ) if( *p != '-' ) *q++ = *p;
 		*q = 0;
 	}
+	if( nadd )
+	{
+		int **members = guide_tree_members( nseq, steps );
+		mergeoralign = xcalloc( nseq, 1 );
+		add_merge_plan( nseq, nadd, steps, members, mergeoralign );
+		guide_tree_members_free( nseq, members );
+		add_commongappick( norg, seq );   /* in place, as upstream */
+		for( i=0; i<norg; i++ ) strcpy( bseq[i], seq[i] );
+	}
 
 	fprintf( stderr, "Progressive alignment ... \n" );
-	merge_along_tree( o, sc, nseq, bseq, &alloclen, steps, eff, lh );
+	merge_along_tree( o, sc, nseq, bseq, &alloclen, steps, eff, lh, mergeoralign );
+
+	if( o->keeplength && nadd )
+	{
+		/* deletenewinsertions_whole, then restoreoriginalgaps */
+		add_gappos **dl = xcalloc( nadd+1, sizeof( add_gappos * ) );
+		int ndeleted;
+		for( i=0; i<nadd; i++ )
+		{
+			dl[i] = xcalloc( 1, sizeof( add_gappos ) );
+			dl[i][0].pos = -1;
+		}
+		ndeleted = add_deletenewinsertions_whole( norg, nadd, bseq, bseq+norg, dl );
+		add_restoreoriginalgaps( nseq, bseq, originalgaps );
+		if( ndeleted > 0 )
+		{
+			fprintf( stderr, "\nTo keep the alignment length, %d letters were DELETED.\n", ndeleted );
+			fprintf( stderr, "To know the positions of deleted letters, rerun the same command with the --mapout option.\n" );
+		}
+		if( deletelist ) *deletelist = dl;
+		else
+		{
+			for( i=0; i<nadd; i++ ) free( dl[i] );
+			free( dl );
+		}
+	}
+	free( originalgaps );
+	free( mergeoralign );
 
 	lh_table_free( lh, nseq );
 	free( steps );

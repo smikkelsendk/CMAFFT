@@ -92,8 +92,17 @@ OPTION_SETS["m8treeout"] = OPTION_SETS["m3"] + [
 OPTION_SETS["m8aamatrix"] = OPTION_SETS["m3"] + [
     ["--localpair"], ["--globalpair"], ["--genafpair"], ["--maxiterate", "2"], ["--auto"],
     ["--parttree"], ["--anysymbol"], ["--retree", "0"]]
+# M8: --add with L/G/E-INS (tbfast), and --addfragments/--addfull/--addlong
+# with --localpair (all pairs, addsingle without -d) or --6merpair
+OPTION_SETS["m8addpair"] = OPTION_SETS["m3"] + [
+    ["--keeplength"], ["--keeplength"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"]]
+OPTION_SETS["m8fragpair"] = OPTION_SETS["m3"] + [
+    ["--keeplength"], ["--keeplength"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m8addpair": [[p] + it for p in ["--localpair", "--globalpair", "--genafpair"]
+                  for it in [[], ["--maxiterate", "1000"], ["--maxiterate", "2"]]],
+    "m8fragpair": [["--localpair"], ["--localpair"], ["--6merpair"]],
     "m8aamatrix": [["--aamatrix", os.path.join(ROOT, "tests", "data", f)]
                    for f in ("aamtx_square.txt", "aamtx_freq.txt", "aamtx_norescale.txt")],
     "m8treeout": [["--treeout"]],
@@ -250,12 +259,12 @@ def one(case):
     rng = random.Random(seed)
     extra = []
     addtext = ""
-    if optset in ("m4add", "m4frag"):
+    if optset in ("m4add", "m4frag", "m8addpair", "m8fragpair"):
         text, addtext = make_add_input(rng)
         addpath = os.path.join(OUT, f"{optset}_{seed}.add.fa")
         with open(addpath, "w") as f:
             f.write(addtext)
-        addopt = "--add" if optset == "m4add" else rng.choice(["--addfragments", "--addfull", "--addlong"])
+        addopt = "--add" if optset in ("m4add", "m8addpair") else rng.choice(["--addfragments", "--addfull", "--addlong"])
         extra = [addopt, addpath]
     else:
         text = make_input(rng, optset)

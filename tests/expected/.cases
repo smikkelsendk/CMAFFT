@@ -1,4 +1,7 @@
-aamatrix_square_p_small	--aamatrix $D/aamtx_square.txt $D/p_small.fa
-aamatrix_freq_fftnsi	--aamatrix $D/aamtx_freq.txt --maxiterate 2 $D/p_med.fa
-aamatrix_norescale_linsi	--aamatrix $D/aamtx_norescale.txt --localpair --maxiterate 2 $D/p_small.fa
-aamatrix_clustal_dna	--aamatrix $D/aamtx_square.txt --clustalout $D/d_small.fa
+add_linsi_p	--add $D/add_new.fa --localpair --maxiterate 1000 $D/add_base.aln
+add_ginsi_p	--add $D/add_new.fa --globalpair --maxiterate 2 $D/add_base.aln
+add_eins1_p	--add $D/add_new.fa --genafpair $D/add_base.aln
+add_lins1_keeplen_p	--add $D/add_new.fa --localpair --keeplength $D/add_base.aln
+addfrag_linsi_p	--addfragments $D/add_frags.fa --localpair --maxiterate 1000 $D/add_base.aln
+addfrag_6mer_p	--addfragments $D/add_frags.fa --6merpair $D/add_base.aln
+addfrag_lins1_keeplen_p	--addfragments $D/add_frags.fa --localpair --keeplength $D/add_base.aln

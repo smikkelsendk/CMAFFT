@@ -35,11 +35,14 @@ typedef struct {
 void addsingle_opts_default( addsingle_opts *o );
 
 /* njob sequences: the first njob-nadd form an alignment, the others are
- * added.  iscore: distances among the existing sequences (upper half,
- * halfmtx.h, as read from hat2i); nscore[i][j]: existing i to added j (as
- * read from hat2n); lh[i][j]: blocks of existing i and added j (as read
- * from hat3), NULL without constraints.  On success *aln receives njob
- * aligned rows, *order the output order (--reorder) and, with keeplength,
+ * added.  Two forms of input (addsingle with and without -d):
+ *  - nscore != NULL: iscore holds the distances among the existing
+ *    sequences (upper half, halfmtx.h, as read from hat2i or computed with
+ *    -W); nscore[i][j]: existing i to added j (hat2n); lh[i][j]: blocks of
+ *    existing i and added j (lh_rect_hat3_roundtrip), or NULL;
+ *  - nscore == NULL: iscore holds all njob x njob distances (hat2), and lh
+ *    is the full table (lh_full_hat3_roundtrip), or NULL.
+ * On success *aln receives njob aligned rows, *order the output order (--reorder) and, with keeplength,
  * *deletelist the residues deleted from each added sequence. */
 int addsingle_align( const addsingle_opts *o, const scoring *sc, int njob, char **seq,
                      double **iscore, double **nscore, localhom **lh,

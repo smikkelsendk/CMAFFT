@@ -75,4 +75,19 @@ typedef struct {
 void lh_imp_reserve( lh_impmtx *im, int lgth1, int lgth2 );
 void lh_imp_free( lh_impmtx *im );
 
+/* Full tables t[i][j] (n x n, lh_rect_new/lh_rect_free) of addsingle
+ * without -d (--addfragments --localpair).  lh_full_hat3_roundtrip: the
+ * upper-half table t (pairwise_all) as addsingle sees it after
+ * pairlocalalign wrote hat3 and readlocalhomtable read it back into both
+ * [i][j] and [j][i] (opt / 5.8 * 600). */
+localhom **lh_full_hat3_roundtrip( localhom **t, int n );
+
+/* calcimportance (full table): as lh_calc_importance; positions < nlenmax */
+void lh_full_calc_importance( int nseq, const double *eff, char **seq, localhom **t, int nlenmax );
+
+/* fastshrinklocalhom: shrink[k1][k2] = t[mem1[k1]]+mem2[k2] (NULL without
+ * blocks).  The block is stored for mem1[k1] first, but lh_fill_imp still
+ * swaps it when mem1[k1] > mem2[k2], as upstream. */
+void lh_full_shrink( const int *mem1, const int *mem2, localhom **t, localhom ***shrink );
+
 #endif
