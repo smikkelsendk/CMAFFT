@@ -81,6 +81,15 @@ void scoring_opts_default( scoring_opts *o );
  * Returns 0 on success, -1 on an invalid setting (message on stderr). */
 int scoring_init( scoring *s, const scoring_opts *o, int nseq, char **seq );
 
+/* --unalignlevel (specificityconsideration): makedynamicmtx().  out is
+ * n_dis_consweight_multi, lowered by 600 * min( 0, dist - specificity )
+ * for every pair of letters (gap rows excepted); dist is a tree height
+ * (0..1).  out == n_dis_consweight_multi when the offset is 0. */
+void scoring_dynamic_matrix( const scoring *sc, double specificity, double dist, double out[26][26] );
+
+/* dist2offset(): min( 0, dist * 0.5 - specificity ), dist in 0..2 */
+double scoring_dist2offset( double specificity, double dist );
+
 /* seqcheck(): 0 if every residue is known, else -1 (message on stderr). */
 int scoring_check_alphabet( const scoring *sc, int nseq, char **seq );
 

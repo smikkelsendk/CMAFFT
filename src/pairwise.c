@@ -33,6 +33,7 @@ void pairwise_opts_default( pairwise_opts *o )
 	o->store_localhom = 1;
 	o->outgap = 1;
 	o->nthreads = 0;
+	o->specificity = 0.0;
 }
 
 /* ---- scratch memory ------------------------------------------------------ */
@@ -712,6 +713,7 @@ typedef struct {
 	pw_ws w;
 	dp_workspace *ws;
 	char *aseq0, *aseq1, *dumseq1, *dumseq2;
+	double dynmtx[26][26];   /* --unalignlevel */
 } pw_thread;
 
 typedef struct {
@@ -842,6 +844,19 @@ static double pw_pair( pw_ctx *c, pw_thread *t, int i, int j, localhom *lhpt )
 			{
 				pscore = dp_align11( t->ws, sc, dyn, aseq0, aseq1, c->alloclen, o->outgap, o->outgap, '-' );
 				if( thereisx ) pscore = global_noalign( &t->w, sc->penalty, sc->penalty_ex, c->dseq[i], c->dseq[j] );
+				if( o->specificity > 0.0 )
+				{
+					/* the constraints come from an alignment with a lowered
+					 * matrix; the distance stays */
+					double d = score2dist( pscore, c->selfscore[i], c->selfscore[j] );
+					if( scoring_dist2offset( o->specificity, d ) < 0.0 )
+					{
+						scoring_dynamic_matrix( sc, o->specificity, 0.5 * d, t->dynmtx );
+						strcpy( aseq0, c->bseq[i] );
+						strcpy( aseq1, c->bseq[j] );
+						dp_align11( t->ws, sc, t->dynmtx, aseq0, aseq1, c->alloclen, o->outgap, o->outgap, '-' );
+					}
+				}
 			}
 			else
 				pscore = global_noalign( &t->w, sc->penalty, sc->penalty_ex, c->dseq[i], c->dseq[j] );

@@ -137,3 +137,6 @@ merge_auto_d          | --merge $D/merge_d.tab --auto $D/merge_d.fa
 merge_retree1_d       | --merge $D/merge_d.tab --retree 1 --reorder $D/merge_d.fa
 add_large_p           | --large --add $D/add_new.fa $D/add_base.aln
 add_memsavetree_keeplen_p | --memsavetree --add $D/add_new.fa --keeplength --retree 1 $D/add_base.aln
+gins1_unalign_p       | --globalpair --unalignlevel 0.8 $D/p_med.fa
+gins1_unalign_rhodopsin | --globalpair --unalignlevel 0.3 $D/rhodopsin.fa
+gins1_unalign_d       | --globalpair --unalignlevel 0.5 --clustalout $D/d_small.fa

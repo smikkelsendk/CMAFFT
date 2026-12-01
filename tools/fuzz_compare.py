@@ -110,8 +110,15 @@ OPTION_SETS["m10merge"] = OPTION_SETS["m3"] + [
 OPTION_SETS["m10largeadd"] = OPTION_SETS["m1"] + [["--keeplength"], ["--keeplength"], ["--anysymbol"],
                                                 ["--adjustdirection"], ["--retree", "1"], ["--retree", "0"],
                                                 ["--mapout"], ["--treeout"], ["--reorder"], ["--auto"]]
+# M10: --unalignlevel (G-INS-1; the forced group picks the level)
+OPTION_SETS["m10unalign"] = OPTION_SETS["m1"] + [
+    ["--gop", "-1.0"], ["--gep", "0.3"], ["--gexp", "-0.05"], ["--anysymbol"], ["--adjustdirection"],
+    ["--treeout"], ["--retree", "0"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m10unalign": [["--globalpair", "--unalignlevel", u] for u in ("0.1", "0.3", "0.5", "0.5", "0.8", "0.8", "1.0", "0", "0.0")]
+                  + [["--localpair", "--unalignlevel", "0.5"], ["--globalpair", "--unalignlevel", "1.5"],
+                     ["--unalignlevel", "0.5"], ["--auto", "--unalignlevel", "0.3"]],
     "m10largeadd": [["--large"], ["--memsavetree"]],
     "m8mapout": [["--mapout"]],
     "m8addpair": [[p] + it for p in ["--localpair", "--globalpair", "--genafpair"]

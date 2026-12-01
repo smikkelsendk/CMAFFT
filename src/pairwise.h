@@ -25,6 +25,8 @@ typedef struct {
 	int store_localhom;      /* 0 if -l < 0.00001 */
 	int outgap;              /* terminal gaps scored (G__align11), 1 unless -O */
 	int nthreads;            /* -C: worker threads (parallel.h); output does not depend on it */
+	double specificity;      /* -u (--unalignlevel): distant pairs are realigned with a
+	                            lowered matrix for the constraints (global only) */
 } pairwise_opts;
 
 void pairwise_opts_default( pairwise_opts *o );

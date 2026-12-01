@@ -628,3 +628,28 @@ int scoring_check_alphabet( const scoring *sc, int nseq, char **seq )
 	}
 	return 0;
 }
+
+double scoring_dist2offset( double specificity, double dist )
+{
+	double val = dist * 0.5 - specificity;   /* dist is 0..2 */
+	if( val > 0.0 ) val = 0.0;
+	return val;
+}
+
+void scoring_dynamic_matrix( const scoring *sc, double specificity, double offset, double out[26][26] )
+{
+	int i, j;
+	offset = scoring_dist2offset( specificity, offset * 2.0 );   /* 0..1 -> 0..2 */
+	for( i=0; i<sc->nalphabets; i++ ) for( j=0; j<sc->nalphabets; j++ )
+		out[i][j] = sc->n_dis_consweight_multi[i][j];
+	if( offset == 0.0 ) return;
+	for( i=0; i<sc->nalphabets; i++ )
+	{
+		if( sc->amino[i] == '-' ) continue;   /* possible with --text */
+		for( j=0; j<sc->nalphabets; j++ )
+		{
+			if( sc->amino[j] == '-' ) continue;
+			out[i][j] = sc->n_dis_consweight_multi[i][j] + offset * 600;
+		}
+	}
+}

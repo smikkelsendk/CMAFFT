@@ -161,6 +161,7 @@ typedef struct {
 	const char *seqtype;
 	const char *spfactor;
 	const char *unalignlevel;
+	int unalignspecified, allowshift, shiftpenaltyspecified;
 	const char *treealg;
 	const char *weightopt;
 	const char *legacygapopt;
@@ -456,6 +457,15 @@ static void parse_options( options *o, int argc, char **argv )
 			if( !( fp = fopen( o->mergetable, "r" ) ) ) die( "Cannot open %s", o->mergetable );
 			fclose( fp );
 		}
+		else if( !strcmp( a, "--unalignlevel" ) ) { o->unalignlevel = NEXTARG; o->unalignspecified = 1; }
+		else if( !strcmp( a, "--allowshift" ) ) o->allowshift = 1;
+		else if( !strcmp( a, "--shiftpenalty" ) )
+		{
+			o->spfactor = NEXTARG;
+			/* echo "Specify sf!"; exit (status 0, no output) */
+			if( !starts_with_digit( o->spfactor ) ) { fprintf( stderr, "Specify sf!\n" ); exit( 0 ); }
+			o->shiftpenaltyspecified = 1;
+		}
 		else if( !strcmp( a, "--keeplength" ) ) o->keeplength = 1;
 		else if( !strcmp( a, "--mapout" ) ) o->mapout = o->keeplength = 1;
 		else if( !strcmp( a, "--mapoutfile" ) ) { o->mapoutfile = NEXTARG; o->mapout = o->keeplength = 1; }
@@ -561,6 +571,41 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 			o->pairspecified = 1;
 		}
 	}
+
+	/* --allowshift / --unalignlevel / --shiftpenalty */
+	if( o->allowshift )
+	{
+		if( !o->unalignspecified ) o->unalignlevel = "0.8";
+		if( !o->shiftpenaltyspecified ) o->spfactor = "2.00";
+	}
+	if( strcmp( o->unalignlevel, "0.0" ) || atof( o->spfactor ) < 100.0 )
+	{
+		free( o->nmodel ); o->nmodel = xstrdup( " -: " );
+		o->termgapopt = " ";
+		if( !strcmp( o->distance, "localgenaf" ) )
+			die( "\nThe combination of --allowshift and --genafpair (E-INS-i/-1) is not supported.\n"
+			     "Instead, please try --allowshift --globalpair (G-INS-i/-1 in the web version),\n"
+			     "which covers the situation for --genafpair (E-INS-i/-1), too.\n" );
+		if( strcmp( o->distance, "global" ) || atof( o->weighti ) < 1.0 )
+			die( "\nAt present, --unalignlevel # or --allowshift is supported only with the --globalpair option.\n" );
+		if( o->fragment != 0 )
+			die( "\nAt present, --unalignlevel # or --allowshift is not supported with the --addfragments option.\n" );
+	}
+	if( atof( o->spfactor ) < 1.0 ) die( "\nshiftpenalty must be >1.\n" );
+	if( atof( o->unalignlevel ) < 0.0 || atof( o->unalignlevel ) > 1.0 )
+		die( "\nThe 'unalignlevel' parameter must be between 0.0 and 1.0\n" );
+	if( atof( o->unalignlevel ) > 0.0 )
+	{
+		free( o->laof ); o->laof = xstrdup( "0" );
+		free( o->lexp ); o->lexp = xstrdup( "0" );
+		free( o->pgaof ); o->pgaof = xstrdup( "0" );
+		free( o->pgexp ); o->pgexp = xstrdup( "0" );
+		free( o->LEXP ); o->LEXP = xstrdup( "0" );
+		o->termgapopt = " ";
+		/* the fragment, parttree and genafpair cases exited above */
+	}
+	if( atof( o->spfactor ) < 100.0 ) unsupported( "--allowshift / --shiftpenalty (shift penalty)" );
+	if( atof( o->unalignlevel ) > 0.0 && o->iterate > 0 ) unsupported( "--unalignlevel with --maxiterate (G-INS-i)" );
 
 	if( o->iterate > 16 ) o->iterate = 16;   /* iteratelimit for BAATARI2 */
 
@@ -1011,7 +1056,7 @@ static void pair_args_to_opts( const argvec *av, int from, int to, scoring_opts 
 			case 'E': so->ppenalty_EX = milli( v ); i++; break;
 			case 'Q': so->penalty_shift_factor = atof( v ); i++; break;
 			case 'l': if( atof( v ) < 0.00001 ) po->store_localhom = 0; i++; break;
-			case 'u': if( atof( v ) != 0.0 ) unsupported( "--unalignlevel" ); i++; break;
+			case 'u': po->specificity = atof( v ); i++; break;
 			case 'C': po->nthreads = atoi( v ); i++; break;
 			case 'L': po->alg = PAIRWISE_LOCAL; break;
 			case 'A': po->alg = PAIRWISE_GLOBAL; break;
@@ -1043,7 +1088,7 @@ static void tbfast_args_to_opts( const argvec *av, int from, scoring_opts *so, t
 			case 'W': to->minimumweight = atof( v ); i++; break;
 			case 'X': to->sueff = atof( v ); i++; break;
 			case 'l': to->fastathreshold = atof( v ); i++; break;
-			case 's': if( atof( v ) != 0.0 ) unsupported( "--unalignlevel" ); i++; break;
+			case 's': to->specificity = atof( v ); i++; break;
 			case '+': to->outputhat23 = atoi( v ); i++; break;
 			case 'C': to->nthreads = atoi( v ); i++; break;
 			case 'O': to->outgap = 0; break;

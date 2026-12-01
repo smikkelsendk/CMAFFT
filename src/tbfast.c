@@ -42,6 +42,7 @@ void tbfast_opts_default( tbfast_opts *o )
 	o->nadd = 0;
 	o->keeplength = 0;
 	o->merge = NULL;
+	o->specificity = 0.0;
 }
 
 /* fastconjuction_noname */
@@ -69,6 +70,7 @@ typedef struct {
 	char **mseq1, **mseq2;
 	localhom ***shrink;      /* rows allocated when first used */
 	lh_impmtx imp;           /* Salignmm.c's impmtx */
+	double dynmtx[26][26];   /* --unalignlevel: this merge's matrix */
 } tb_thread;
 
 typedef struct {
@@ -172,7 +174,15 @@ static int tb_step( void *vctx, int tid, int l )
 
 	if( l < 1000 || l % 100 == 0 ) fprintf( stderr, "\rSTEP % 5d /%d ", l+1, c->nseq-1 );
 
+	if( o->specificity != 0.0 )
+	{
+		/* makedynamicmtx( dynamicmtx, n_dis_consweight_multi, dep[l].distfromtip );
+		 * merged profiles cannot be reused when the matrix changes */
+		scoring_dynamic_matrix( sc, o->specificity, st->distfromtip, t->dynmtx );
+		dyn = t->dynmtx;
+	}
 	dp_profile_args_default( &pa, sc, dyn );
+	if( o->specificity != 0.0 ) pa.cache_ok = 0;
 	pa.headgp = pa.tailgp = o->outgap;
 	pa.firstmem = mem0[0];
 	pa.calledbyfulltreebase = 1;

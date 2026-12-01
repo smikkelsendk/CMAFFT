@@ -32,6 +32,8 @@ typedef struct {
 	int keeplength;         /* -Y (--keeplength): drop the columns only the added
 	                           sequences have */
 	const merge_table *merge; /* -H (--merge): sub-MSAs kept intact, or NULL */
+	double specificity;     /* -s (--unalignlevel): each merge scores with a matrix
+	                           lowered by its height in the tree (no profile cache) */
 } tbfast_opts;
 
 void tbfast_opts_default( tbfast_opts *o );
