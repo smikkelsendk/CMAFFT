@@ -1,4 +1,4 @@
-# Handover note (2026-12-01, after the M7 real-data harness)
+# Handover note (2026-12-01, M8 items 1-3 done)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -181,7 +181,9 @@ The transplant phase used for M1 (copying upstream into `src/`, unifdef,
 
 ## Uncommitted work
 
-None (M3-M5 committed as d8c834f, M6 threads as the commit after it).
+None.  M8 items 1-3 are local commits (65b8ed2, 5625064, b91612c, 7ff3ea9);
+the M8 gate (`make gate` + 2000-case fuzz of m8large, m8retree,
+m8treeout, m8aamatrix) runs once item 4 is done.
 
 ## Pitfalls from M5
 
@@ -196,6 +198,22 @@ None (M3-M5 committed as d8c834f, M6 threads as the commit after it).
   position.
 - A coverage build (`-O0 --coverage`) of cmafft gives the same output as
   `-O3` (checked on 200 m5 cases), so it can be used with the fuzz.
+
+## Pitfalls from M8
+
+- The script decides some things before it changes `cycle` (e.g. `-T`
+  for `--retree 0` at line 1782, before `cycle=1` for two sequences or
+  fragments): capture such decisions in their own flag.
+- `--auto` below 20000 sequences resets `treeext` (cancels `--large`).
+- With `--aamatrix` (`nblosum = -1`) upstream does not remove `X` before
+  the pairwise alignments (`nblosum > 0` test in pairlocalalign); found
+  only by the fuzz (inputs with `X`), not by the scoring tables.
+- Parsers that read a file with `fgets`/`feof` keep the old buffer at EOF;
+  port them with the same semantics (`mf_gets` in matrices.c).
+- `pkill -f PATTERN` matches the shell that runs it; don't use it with a
+  pattern that is in the same command line.
+- Fuzz sets must avoid refused combinations (e.g. `--large` with the pair
+  options), or every hit is a false DIFF.
 
 ## Pitfalls from M6
 
@@ -215,11 +233,10 @@ None (M3-M5 committed as d8c834f, M6 threads as the commit after it).
 order**, as one set: `make quick` per feature and a local commit, one
 `make gate` + 2000-case fuzz at the end.
 
-1. `--auto` on >= 20000 sequences (upstream switches strategy there; the
-   big HomFam families need it).
-2. `--retree 0` (FFT-NS output differs from upstream; found in M5).
-3. `--treeout`, `--aamatrix`.
-4. `--add` with L/G/E-INS (tbfast `nadd`), `--addfragments` with
+1. ✅ `--auto` on 20000-199999 sequences, `--large`/`--memsavetree`.
+2. ✅ `--retree 0`.
+3. ✅ `--treeout`, `--aamatrix`.
+4. **next:** `--add` with L/G/E-INS (tbfast `nadd`), `--addfragments` with
    `--localpair`/`--6merpair` (addsingle without `-d`), `--mapout`.
 
 **M9, after M8:** performance against the M7 baseline: A__align's DP loop
