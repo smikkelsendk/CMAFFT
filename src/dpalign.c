@@ -36,6 +36,17 @@ static void *xcalloc( size_t n, size_t sz )
 	return p;
 }
 
+/* a > b ? a : b, branch-free: maxsd returns its second operand unless the
+ * first is greater (also for +-0 and NaN), exactly the ternary */
+static inline double sel_gt( double a, double b )
+{
+#ifdef __SSE2__
+	return _mm_cvtsd_f64( _mm_max_sd( _mm_set_sd( a ), _mm_set_sd( b ) ) );
+#else
+	return a > b ? a : b;
+#endif
+}
+
 dp_workspace *dp_workspace_new( void )
 {
 	dp_workspace *ws = xcalloc( 1, sizeof *ws );
@@ -378,6 +389,34 @@ double dp_align11( dp_workspace *ws, const scoring *sc, double dyn[26][26],
 		if( i < lgth1 ) fpenalty_ex_i = fpenalty_ex;
 		else fpenalty_ex_i = 0.0;
 
+		if( !sc->trywarp )
+		{
+			/* the loop below without warp, indexed and branch-free (see
+			 * dp_align_profile: the same comparisons and ties) */
+			const double *restrict prev = previousw;
+			double *restrict cur = currentw, *restrict mm = m;
+			int *restrict mpp = mp, *restrict ijpi = ijp[i];
+			double mi_ = mi, w = 0.0;
+			int mpi_ = mpi;
+			for( j=1; j<lastj; j++ )
+			{
+				const double pv = prev[j-1];
+				double mj = mm[j];
+				int ij, mpj = mpp[j], k;
+				g = mi_ + fpenalty;
+				k = -( g > pv );   ij = -( j - mpi_ ) & k;                   w = sel_gt( g, pv );
+				k = -( pv >= mi_ ); mpi_ = ( ( j-1 ) & k ) | ( mpi_ & ~k ); mi_ = sel_gt( mi_, pv );
+				mi_ += fpenalty_ex_i;
+				g = mj + fpenalty;
+				k = -( g > w );    ij = ( ( i - mpj ) & k ) | ( ij & ~k );   w = sel_gt( g, w );
+				k = -( pv >= mj ); mpp[j] = ( ( i-1 ) & k ) | ( mpj & ~k ); mj = sel_gt( mj, pv );
+				mm[j] = j < lgth2 ? mj + fpenalty_ex : mj;
+				ijpi[j] = ij;
+				cur[j] += w;
+			}
+			mi = mi_; mpi = mpi_; wm = w;
+		}
+		else
 		for( j=1; j<lastj; j++ )
 		{
 			wm = *prept;
@@ -732,17 +771,6 @@ static int prof_rows( double **cpmx, int nalphabets, int len, int *rows )
 		if( j < len ) rows[n++] = l;
 	}
 	return n;
-}
-
-/* a > b ? a : b, branch-free: maxsd returns its second operand unless the
- * first is greater (also for +-0 and NaN), exactly the ternary */
-static inline double sel_gt( double a, double b )
-{
-#ifdef __SSE2__
-	return _mm_cvtsd_f64( _mm_max_sd( _mm_set_sd( a ), _mm_set_sd( b ) ) );
-#else
-	return a > b ? a : b;
-#endif
 }
 
 #define MC_BLOCK 16
@@ -1834,13 +1862,13 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
                               double **imp, double *impmatch, int start1, int start2,
                               const int *gapmap1, const int *gapmap2 )
 {
-	int i, j, lasti, lastj, lgth1, lgth2, resultlen, mpi, *mp, *mpjpt, *ijppt, **ijp;
+	int i, j, lasti, lastj, lgth1, lgth2, resultlen, mpi, *mp, **ijp;
 	int nalphabets = sc->nalphabets;
 	int rows1[26], rows2[26], nrows1, nrows2;
-	double wm = 0.0, g, mi, *m, *currentw, *previousw, *wtmp, *mjpt, *prept, *curpt;
+	double wm = 0.0, g, mi, *m, *currentw, *previousw, *wtmp;
 	double fpenalty = (double)a->penalty;
 	double *ogcp1, *ogcp2, *fgcp1, *fgcp2, *gapfreq1, *gapfreq2, headgapfreq1, headgapfreq2;
-	double *fgcp2pt, *ogcp2pt, fgcp1va, ogcp1va, *gf2pt, *gf2ptpre, gf1va, gf1vapre;
+	double fgcp1va, ogcp1va, gf1va, gf1vapre;
 	double **cpmx1, **cpmx2, *initverticalw, *lastverticalw;
 	double (*dyn)[26] = a->dyn;
 	char **mseq1, **mseq2, *mseqbuf;
@@ -1982,54 +2010,37 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 		currentw[0] = initverticalw[i];
 
 		mi = previousw[0] + ogcp2[1] * gapfreq1[i-1]; mpi = 0;
-		ijppt = ijp[i] + 1;
-		mjpt = m + 1;
-		prept = previousw;
-		curpt = currentw + 1;
-		mpjpt = mp + 1;
-		fgcp2pt = fgcp2;
-		ogcp2pt = ogcp2+1;
 		fgcp1va = fgcp1[i-1];
 		ogcp1va = ogcp1[i];
 		gf1va = gapfreq1[i];
 		gf1vapre = gapfreq1[i-1];
-		gf2pt = gapfreq2+1;
-		gf2ptpre = gapfreq2;
 
-		for( j=1; j<lastj; j++ )
 		{
-			wm = *prept;
-			*ijppt = 0;
-			if( ( g = mi + *fgcp2pt * gf1va ) > wm )
+			/* upstream's row loop (as in dp_align_profile), indexed and
+			 * branch-free; all four comparisons are '>' here */
+			const double *restrict prev = previousw;
+			double *restrict cur = currentw, *restrict mm = m;
+			int *restrict mpp = mp, *restrict ijpi = ijp[i];
+			const double *restrict gf2 = gapfreq2;
+			double mi_ = mi, w = 0.0;
+			int mpi_ = mpi;
+			for( j=1; j<lastj; j++ )
 			{
-				wm = g;
-				*ijppt = -( j - mpi );
+				const double pv = prev[j-1];
+				double mj = mm[j];
+				int ij, mpj = mpp[j], k;
+				g = mi_ + fgcp2[j-1] * gf1va;
+				k = -( g > pv );   ij = -( j - mpi_ ) & k;                 w = sel_gt( g, pv );
+				g = pv + ogcp2[j] * gf1vapre;   /* '>' here, as upstream (2018/Apr) */
+				k = -( g > mi_ );  mpi_ = ( ( j-1 ) & k ) | ( mpi_ & ~k ); mi_ = sel_gt( g, mi_ );
+				g = mj + fgcp1va * gf2[j];
+				k = -( g > w );    ij = ( ( i - mpj ) & k ) | ( ij & ~k );   w = sel_gt( g, w );
+				g = pv + ogcp1va * gf2[j-1];
+				k = -( g > mj );   mpp[j] = ( ( i-1 ) & k ) | ( mpj & ~k ); mm[j] = sel_gt( g, mj );
+				ijpi[j] = ij;
+				cur[j] += w;
 			}
-			if( ( g = *prept + *ogcp2pt * gf1vapre ) > mi )   /* '>' here, as upstream (2018/Apr) */
-			{
-				mi = g;
-				mpi = j-1;
-			}
-			if( ( g = *mjpt + fgcp1va * *gf2pt ) > wm )
-			{
-				wm = g;
-				*ijppt = +( i - *mpjpt );
-			}
-			if( ( g = *prept + ogcp1va * *gf2ptpre ) > *mjpt )
-			{
-				*mjpt = g;
-				*mpjpt = i-1;
-			}
-			*curpt += wm;
-			ijppt++;
-			mjpt++;
-			prept++;
-			mpjpt++;
-			curpt++;
-			fgcp2pt++;
-			ogcp2pt++;
-			gf2ptpre++;
-			gf2pt++;
+			mi = mi_; mpi = mpi_; wm = w;
 		}
 		lastverticalw[i] = currentw[lgth2-1];
 	}

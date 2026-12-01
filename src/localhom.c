@@ -431,6 +431,44 @@ static void movereg( const char *seq1, const char *seq2, const localhom *p, int 
 	}
 }
 
+/* Column of every residue of each row of seq (resmap[i][r], r < nres[i]),
+ * and the row lengths: movereg's scans, done once per row. */
+typedef struct { int **col, *nres, *len; } resmap;
+
+static void resmap_build( resmap *rm, char **seq, int n )
+{
+	int i, c, r;
+	rm->col = xcalloc( n, sizeof( int * ) );
+	rm->nres = xcalloc( n, sizeof( int ) );
+	rm->len = xcalloc( n, sizeof( int ) );
+	for( i=0; i<n; i++ )
+	{
+		int len = (int)strlen( seq[i] );
+		rm->col[i] = xcalloc( len + 1, sizeof( int ) );
+		for( c=0, r=0; c<len; c++ ) if( seq[i][c] != '-' ) rm->col[i][r++] = c;
+		rm->nres[i] = r;
+		rm->len[i] = len;
+	}
+}
+
+static void resmap_free( resmap *rm, int n )
+{
+	int i;
+	for( i=0; i<n; i++ ) free( rm->col[i] );
+	free( rm->col ); free( rm->nres ); free( rm->len );
+}
+
+/* movereg's start/end column of the block [s, e] of row i: for
+ * 0 <= s <= e < nres its scan stops at the s-th and e-th residue; other
+ * coordinates take movereg's own scan */
+static int movereg_fast( const resmap *rm, int i, int s, int e, int *startpt, int *endpt )
+{
+	if( s < 0 || e < s || e >= rm->nres[i] ) return 0;
+	*startpt = rm->col[i][s];
+	*endpt = rm->col[i][e];
+	return 1;
+}
+
 void lh_fill_imp( double **imp, int clus1, int clus2, int lgth1, int lgth2, char **seq1, char **seq2,
                   const double *eff1, const double *eff2, const double *eff1_kozo, const double *eff2_kozo,
                   localhom ***shrink, const int *orinum1, const int *orinum2, double fastathreshold )
@@ -439,8 +477,11 @@ void lh_fill_imp( double **imp, int clus1, int clus2, int lgth1, int lgth2, char
 	double effij, effij_kozo, effijx = 1.0 * fastathreshold;
 	const char *pt1, *pt2;
 	const localhom *tmpptr;
+	resmap rm1, rm2;
 
 	for( i=0; i<lgth1; i++ ) for( j=0; j<lgth2; j++ ) imp[i][j] = 0.0;
+	resmap_build( &rm1, seq1, clus1 );
+	resmap_build( &rm2, seq2, clus2 );
 	for( i=0; i<clus1; i++ )
 	{
 		swap = 0;
@@ -451,7 +492,10 @@ void lh_fill_imp( double **imp, int clus1, int clus2, int lgth1, int lgth2, char
 			effij_kozo = eff1_kozo[i] * eff2_kozo[j] * effijx;
 			for( tmpptr = shrink[i][j]; tmpptr; tmpptr = tmpptr->next )
 			{
-				movereg( seq1[i], seq2[j], tmpptr, swap, &start1, &start2, &end1, &end2 );
+				int s1 = swap ? tmpptr->start2 : tmpptr->start1, e1 = swap ? tmpptr->end2 : tmpptr->end1;
+				int s2 = swap ? tmpptr->start1 : tmpptr->start2, e2 = swap ? tmpptr->end1 : tmpptr->end2;
+				if( !movereg_fast( &rm1, i, s1, e1, &start1, &end1 ) || !movereg_fast( &rm2, j, s2, e2, &start2, &end2 ) )
+					movereg( seq1[i], seq2[j], tmpptr, swap, &start1, &start2, &end1, &end2 );
 				k1 = start1; k2 = start2;
 				pt1 = seq1[i] + k1;
 				pt2 = seq2[j] + k2;
@@ -484,6 +528,8 @@ void lh_fill_imp( double **imp, int clus1, int clus2, int lgth1, int lgth2, char
 			}
 		}
 	}
+	resmap_free( &rm1, clus1 );
+	resmap_free( &rm2, clus2 );
 }
 
 void lh_imp_reserve( lh_impmtx *im, int lgth1, int lgth2 )
