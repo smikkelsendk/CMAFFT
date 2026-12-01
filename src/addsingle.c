@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "dpalign.h"
+#include "parallel.h"
 #include "halfmtx.h"
 #include "tree.h"
 
@@ -1028,6 +1029,172 @@ static int deletenewinsertions_eq( int on, char **oseq, char *aseq, add_gappos *
 
 /* ---- driver --------------------------------------------------------------- */
 
+/* ---- the loop over the added sequences (addsinglethread) ---- */
+
+typedef struct {
+	ctx c;                  /* workspace, imp, alg */
+	char **bseq, **mseq1, **mseq2, *mergeoralign;
+	int *nlenc, *nogaplen;
+	int ***topolc;
+	double **lenc, *effc;
+	localhom **lhc;
+	int ndeleted;
+} add_thread;
+
+typedef struct {
+	const addsingle_opts *o;
+	const scoring *sc;
+	const otree *t;
+	int norg, njobc, nadd, alloclen, nlenmax, progress;
+	char **seq;
+	const int *nlen, *alnleninnode, *nogaplen;
+	double **iscore, **nscore;
+	localhom **lh;
+	add_gappos **deletelist;
+	int *istherenewgap, **newgaplist, *follows;
+	add_thread *th;
+} add_loop;
+
+static void add_thread_init( const add_loop *L, add_thread *a )
+{
+	int i, j, njobc = L->njobc, norg = L->norg;
+	a->c.o = L->o;
+	a->c.sc = L->sc;
+	a->c.ws = dp_workspace_new();
+	a->c.alg = 'A';
+	a->c.full = ( L->nscore == NULL );
+	a->c.nlenmax = L->nlenmax;
+	a->bseq = xcalloc( njobc+1, sizeof( char * ) );
+	for( i=0; i<njobc; i++ ) a->bseq[i] = xcalloc( L->alloclen, 1 );
+	a->mseq1 = xcalloc( njobc+1, sizeof( char * ) );
+	a->mseq2 = xcalloc( njobc+1, sizeof( char * ) );
+	a->nlenc = xcalloc( njobc, sizeof( int ) );
+	for( i=0; i<norg; i++ ) a->nlenc[i] = L->nlen[i];
+	a->nogaplen = xcalloc( njobc, sizeof( int ) );
+	for( i=0; i<norg; i++ ) a->nogaplen[i] = L->nogaplen[i];
+	a->mergeoralign = xcalloc( njobc, 1 );
+	if( L->o->constraint )
+	{
+		a->lhc = xcalloc( njobc, sizeof( localhom * ) );
+		for( i=0; i<njobc; i++ ) a->lhc[i] = xcalloc( a->c.full ? njobc : 1, sizeof( localhom ) );
+		/* struct copies: the heads are copied, the rest of each list is shared (as upstream) */
+		if( a->c.full ) for( i=0; i<norg; i++ ) for( j=0; j<norg; j++ ) a->lhc[i][j] = L->lh[i][j];
+	}
+	a->topolc = xcalloc( njobc, sizeof( int ** ) );
+	a->lenc = xcalloc( njobc, sizeof( double * ) );
+	for( i=0; i<njobc; i++ )
+	{
+		a->topolc[i] = xcalloc( 2, sizeof( int * ) );
+		a->lenc[i] = xcalloc( 2, sizeof( double ) );
+	}
+	a->effc = xcalloc( njobc, sizeof( double ) );
+}
+
+static void add_thread_free( const add_loop *L, add_thread *a )
+{
+	int i, njobc = L->njobc;
+	dp_workspace_free( a->c.ws );
+	lh_imp_free( &a->c.imp );
+	if( a->lhc ) { for( i=0; i<njobc; i++ ) free( a->lhc[i] ); free( a->lhc ); }
+	for( i=0; i<njobc; i++ )
+	{
+		free( a->topolc[i][0] ); free( a->topolc[i][1] ); free( a->topolc[i] );
+		free( a->lenc[i] );
+	}
+	free( a->topolc ); free( a->lenc ); free( a->effc );
+	for( i=0; i<njobc; i++ ) free( a->bseq[i] );
+	free( a->bseq ); free( a->mseq1 ); free( a->mseq2 ); free( a->nlenc ); free( a->nogaplen );
+	free( a->mergeoralign );
+}
+
+/* Added sequence iadd: attach it to the tree of the existing sequences
+ * and align it along the tree.  It reads only shared input and writes
+ * only its own entries (seq[norg+iadd], deletelist, newgaplist, ...), so
+ * the sequences can run in any order and on any thread (see the caller
+ * for the memsave switch, the one state carried between sequences). */
+static void add_one( void *vctx, int tid, int iadd )
+{
+	add_loop *L = vctx;
+	add_thread *a = L->th + tid;
+	const addsingle_opts *o = L->o;
+	int i, j, norg = L->norg, njobc = L->njobc, neighbor, rep;
+	char *targetseq = L->seq[norg+iadd], **bseq = a->bseq;
+	double **iscorec;
+
+	if( L->progress && iadd < 500 ) fprintf( stderr, "\rnadd = %d, %d / %d", L->nadd, iadd, L->nadd );
+
+	for( i=0; i<norg; i++ ) strcpy( bseq[i], L->seq[i] );
+	gappick0( bseq[norg], targetseq );
+	a->nogaplen[norg] = o->allowlongadds ? 0 : (int)strlen( bseq[norg] );
+
+	/* mtxcpy + the distances to the added sequence */
+	iscorec = halfmtx_alloc( njobc );
+	for( i=0; i<norg-1; i++ ) for( j=i+1; j<norg; j++ ) iscorec[i][j-i] = L->iscore[i][j-i];
+	for( i=0; i<norg; i++ ) iscorec[i][norg-i] = L->nscore ? L->nscore[i][iadd] : L->iscore[i][norg+iadd-i];
+
+	a->nlenc[norg] = L->nlen[norg+iadd];
+	if( o->constraint && a->c.full )
+		for( i=0; i<norg; i++ )
+		{
+			a->lhc[i][norg] = L->lh[i][norg+iadd];
+			a->lhc[norg][i] = L->lh[norg+iadd][i];
+		}
+	else if( o->constraint )
+		for( i=0; i<norg; i++ ) a->lhc[i][0] = L->lh[i][iadd];
+
+	neighbor = addonetip( njobc, a->topolc, a->lenc, iscorec, L->t, L->alnleninnode, a->nogaplen, o->sueff );
+	halfmtx_free( iscorec, njobc );
+
+	if( !o->unweighted )
+		counteff_nostatic( njobc, a->topolc, a->lenc, a->effc );
+	else
+		for( i=0; i<njobc; i++ ) a->effc[i] = 1.0;
+
+	L->follows[iadd] = neighbor;
+
+	for( i=0; i<njobc-1; i++ ) a->mergeoralign[i] = 'n';
+	for( i=0; i<njobc-1; i++ )
+	{
+		int c0 = intlen( a->topolc[i][0] ), c1 = intlen( a->topolc[i][1] );
+		if( c0 == 1 && a->topolc[i][0][0] == njobc-1 )
+			a->mergeoralign[i] = a->mergeoralign[i] != 'n' ? 'w' : '1';
+		else if( c1 == 1 && a->topolc[i][1][0] == njobc-1 )
+			a->mergeoralign[i] = a->mergeoralign[i] != 'n' ? 'w' : '2';
+	}
+	for( i=0; i<njobc-1; i++ )
+	{
+		int inc0 = 1, inc1 = 1;
+		for( j=0; a->topolc[i][0][j]>-1; j++ ) if( a->topolc[i][0][j] != njobc-1 ) inc0 = 0;
+		for( j=0; a->topolc[i][1][j]>-1; j++ ) if( a->topolc[i][1][j] != njobc-1 ) inc1 = 0;
+		if( inc0 && inc1 ) a->mergeoralign[i] = 'w';
+		else if( inc0 ) a->mergeoralign[i] = '1';
+		else if( inc1 ) a->mergeoralign[i] = '2';
+	}
+
+	treebase( &a->c, njobc, a->nlenc, bseq, a->mergeoralign, a->mseq1, a->mseq2, a->topolc, a->effc, L->alloclen, a->lhc );
+
+	if( o->keeplength )
+	{
+		a->ndeleted += deletenewinsertions_eq( norg, bseq, bseq[norg], L->deletelist+iadd );
+		strcpy( targetseq, bseq[norg] );
+		i = norg;   /* no new gap */
+	}
+	else
+	{
+		strcpy( targetseq, bseq[norg] );
+		for( i=0; i<norg; i++ ) if( strchr( bseq[i], '=' ) ) break;
+	}
+	if( i == norg )
+		L->istherenewgap[iadd] = 0;
+	else
+	{
+		rep = i;
+		L->istherenewgap[iadd] = 1;
+		makenewgaplist( L->newgaplist[iadd], bseq[rep] );
+	}
+	eq2dash1( targetseq );
+}
+
 int addsingle_align( const addsingle_opts *o, const scoring *sc, int njob, char **seqin,
                      double **iscore, double **nscore, localhom **lh,
                      char ***alnout, int **orderout, add_gappos ***deletelistout )
@@ -1035,15 +1202,12 @@ int addsingle_align( const addsingle_opts *o, const scoring *sc, int njob, char 
 	int nadd = o->nadd, norg = njob - nadd, njobc = norg + 1;
 	int i, j, k, m, iadd, nlenmax = 0, alloclen, fullseqlen, lenfull, ndeleted = 0, tmpseqlen;
 	int *nlen, *ordertable, *follows, *istherenewgap, **newgaplist, *newgaplist_compact, *posmap, **follower;
-	int *alnleninnode, *nogaplen, *nlenc, *order, *effdum;
-	char **seq, *originalgaps = NULL, *mergeoralign, **bseq, **mseq1, **mseq2, *tmpseq;
-	double **iscoreo, *effc, **lenc;
-	int ***topolc;
+	int *alnleninnode, *nogaplen, *order, *effdum;
+	char **seq, *originalgaps = NULL, *tmpseq, c_alg;
+	double **iscoreo;
 	add_gappos **deletelist = NULL;
 	blocktorealign *realign;
 	otree t;
-	ctx c;
-	localhom **lhc = NULL;
 
 	(void)effdum;
 	if( njob < 2 )
@@ -1122,154 +1286,65 @@ int addsingle_align( const addsingle_opts *o, const scoring *sc, int njob, char 
 		ordertable[1] = -1;
 	}
 
-	/* ---- addsinglethread ---- */
-	memset( &c, 0, sizeof c );
-	c.o = o;
-	c.sc = sc;
-	c.ws = dp_workspace_new();
-	c.alg = 'A';
-	c.full = ( nscore == NULL );
-	c.nlenmax = nlenmax;
-
+	/* ---- addsinglethread: each added sequence on its own ---- */
 	alnleninnode = xcalloc( norg, sizeof( int ) );
 	nogaplen = xcalloc( njobc, sizeof( int ) );
-	bseq = xcalloc( njobc+1, sizeof( char * ) );
-	for( i=0; i<njobc; i++ ) bseq[i] = xcalloc( alloclen, 1 );
-	mseq1 = xcalloc( njobc+1, sizeof( char * ) );
-	mseq2 = xcalloc( njobc+1, sizeof( char * ) );
-	nlenc = xcalloc( njobc, sizeof( int ) );
-	mergeoralign = xcalloc( njobc, 1 );
 	tmpseq = xcalloc( alloclen, 1 );
-
 	if( !o->allowlongadds )
 		for( i=0; i<norg; i++ )
 		{
 			gappick0( tmpseq, seq[i] );
 			nogaplen[i] = (int)strlen( tmpseq );
 		}
-	for( i=0; i<norg; i++ ) strcpy( bseq[i], seq[i] );
-	if( norg == 1 )
-		alnleninnode[0] = (int)strlen( bseq[0] );
-	else
-		for( i=norg-2; i>=0; i-- )
-		{
-			k = 0;
-			for( j=0; (m=t.topol[i][0][j])!=-1; j++ ) mseq1[k++] = bseq[m];
-			for( j=0; (m=t.topol[i][1][j])!=-1; j++ ) mseq1[k++] = bseq[m];
-			add_commongappick( k, mseq1 );
-			alnleninnode[i] = (int)strlen( mseq1[0] );
-		}
-
-	if( o->constraint )
 	{
-		lhc = xcalloc( njobc, sizeof( localhom * ) );
-		for( i=0; i<njobc; i++ ) lhc[i] = xcalloc( c.full ? njobc : 1, sizeof( localhom ) );
-		/* struct copies: the heads are copied, the rest of each list is shared (as upstream) */
-		if( c.full ) for( i=0; i<norg; i++ ) for( j=0; j<norg; j++ ) lhc[i][j] = lh[i][j];
-	}
-
-	topolc = xcalloc( njobc, sizeof( int ** ) );
-	lenc = xcalloc( njobc, sizeof( double * ) );
-	for( i=0; i<njobc; i++ )
-	{
-		topolc[i] = xcalloc( 2, sizeof( int * ) );
-		lenc[i] = xcalloc( 2, sizeof( double ) );
-	}
-	effc = xcalloc( njobc, sizeof( double ) );
-	for( i=0; i<norg; i++ ) nlenc[i] = nlen[i];
-
-	for( iadd=0; iadd<nadd; iadd++ )
-	{
-		char *targetseq = seq[norg+iadd];
-		double **iscorec;
-		int neighbor, rep;
-
-		if( iadd < 500 ) fprintf( stderr, "\rnadd = %d, %d / %d", nadd, iadd, nadd );
-
-		for( i=0; i<norg; i++ ) strcpy( bseq[i], seq[i] );
-		gappick0( bseq[norg], targetseq );
-		nogaplen[norg] = o->allowlongadds ? 0 : (int)strlen( bseq[norg] );
-
-		/* mtxcpy + the distances to the added sequence */
-		iscorec = halfmtx_alloc( njobc );
-		for( i=0; i<norg-1; i++ ) for( j=i+1; j<norg; j++ ) iscorec[i][j-i] = iscore[i][j-i];
-		for( i=0; i<norg; i++ ) iscorec[i][norg-i] = nscore ? nscore[i][iadd] : iscore[i][norg+iadd-i];
-
-		nlenc[norg] = nlen[norg+iadd];
-		if( o->constraint && c.full )
-			for( i=0; i<norg; i++ )
+		char **b = xcalloc( norg+1, sizeof( char * ) ), **ms = xcalloc( norg+1, sizeof( char * ) );
+		for( i=0; i<norg; i++ ) b[i] = xcalloc( alloclen, 1 );
+		for( i=0; i<norg; i++ ) strcpy( b[i], seq[i] );
+		if( norg == 1 )
+			alnleninnode[0] = (int)strlen( b[0] );
+		else
+			for( i=norg-2; i>=0; i-- )
 			{
-				lhc[i][norg] = lh[i][norg+iadd];
-				lhc[norg][i] = lh[norg+iadd][i];
+				k = 0;
+				for( j=0; (m=t.topol[i][0][j])!=-1; j++ ) ms[k++] = b[m];
+				for( j=0; (m=t.topol[i][1][j])!=-1; j++ ) ms[k++] = b[m];
+				add_commongappick( k, ms );
+				alnleninnode[i] = (int)strlen( ms[0] );
 			}
-		else if( o->constraint )
-			for( i=0; i<norg; i++ ) lhc[i][0] = lh[i][iadd];
-
-		neighbor = addonetip( njobc, topolc, lenc, iscorec, &t, alnleninnode, nogaplen, o->sueff );
-		halfmtx_free( iscorec, njobc );
-
-		if( !o->unweighted )
-			counteff_nostatic( njobc, topolc, lenc, effc );
-		else
-			for( i=0; i<njobc; i++ ) effc[i] = 1.0;
-
-		follows[iadd] = neighbor;
-
-		for( i=0; i<njobc-1; i++ ) mergeoralign[i] = 'n';
-		for( i=0; i<njobc-1; i++ )
-		{
-			int c0 = intlen( topolc[i][0] ), c1 = intlen( topolc[i][1] );
-			if( c0 == 1 && topolc[i][0][0] == njobc-1 )
-				mergeoralign[i] = mergeoralign[i] != 'n' ? 'w' : '1';
-			else if( c1 == 1 && topolc[i][1][0] == njobc-1 )
-				mergeoralign[i] = mergeoralign[i] != 'n' ? 'w' : '2';
-		}
-		for( i=0; i<njobc-1; i++ )
-		{
-			int inc0 = 1, inc1 = 1;
-			for( j=0; topolc[i][0][j]>-1; j++ ) if( topolc[i][0][j] != njobc-1 ) inc0 = 0;
-			for( j=0; topolc[i][1][j]>-1; j++ ) if( topolc[i][1][j] != njobc-1 ) inc1 = 0;
-			if( inc0 && inc1 ) mergeoralign[i] = 'w';
-			else if( inc0 ) mergeoralign[i] = '1';
-			else if( inc1 ) mergeoralign[i] = '2';
-		}
-
-		treebase( &c, njobc, nlenc, bseq, mergeoralign, mseq1, mseq2, topolc, effc, alloclen, lhc );
-
-		if( o->keeplength )
-		{
-			ndeleted += deletenewinsertions_eq( norg, bseq, bseq[norg], deletelist+iadd );
-			strcpy( targetseq, bseq[norg] );
-			i = norg;   /* no new gap */
-		}
-		else
-		{
-			strcpy( targetseq, bseq[norg] );
-			for( i=0; i<norg; i++ ) if( strchr( bseq[i], '=' ) ) break;
-		}
-		if( i == norg )
-			istherenewgap[iadd] = 0;
-		else
-		{
-			rep = i;
-			istherenewgap[iadd] = 1;
-			makenewgaplist( newgaplist[iadd], bseq[rep] );
-		}
-		eq2dash1( targetseq );
+		for( i=0; i<norg; i++ ) free( b[i] );
+		free( b ); free( ms );
 	}
-	fprintf( stderr, "\n" );
+	free( tmpseq );
 
-	dp_workspace_free( c.ws );
-	lh_imp_free( &c.imp );
-	if( lhc ) { for( i=0; i<njobc; i++ ) free( lhc[i] ); free( lhc ); }
-	for( i=0; i<njobc; i++ )
 	{
-		free( topolc[i][0] ); free( topolc[i][1] ); free( topolc[i] );
-		free( lenc[i] );
+		add_loop L;
+		int maxadd = 0, nth = par_nthreads( o->nthreads );
+		for( iadd=0; iadd<nadd; iadd++ ) if( nlen[norg+iadd] > maxadd ) maxadd = nlen[norg+iadd];
+		/* every group is at most lenfull plus one added sequence long, so
+		 * below this upstream's switch to the memsave aligner (a group
+		 * longer than 50000, then for all later sequences) cannot happen
+		 * and the sequences are independent */
+		if( o->nevermemsave || o->constraint || 2 * ( (long)lenfull + maxadd ) > 50000 ) nth = 1;
+		if( nth > nadd ) nth = nadd > 0 ? nadd : 1;
+		memset( &L, 0, sizeof L );
+		L.o = o; L.sc = sc; L.t = &t;
+		L.norg = norg; L.njobc = njobc; L.nadd = nadd; L.alloclen = alloclen; L.nlenmax = nlenmax;
+		L.seq = seq; L.nlen = nlen; L.iscore = iscore; L.nscore = nscore; L.lh = lh;
+		L.alnleninnode = alnleninnode; L.nogaplen = nogaplen;
+		L.deletelist = deletelist; L.istherenewgap = istherenewgap; L.newgaplist = newgaplist; L.follows = follows;
+		L.progress = nth <= 1;
+		L.th = xcalloc( nth, sizeof( add_thread ) );
+		for( i=0; i<nth; i++ ) add_thread_init( &L, L.th + i );
+		par_for( nth, nadd, add_one, &L );
+		fprintf( stderr, "\n" );
+		c_alg = L.th[0].c.alg;
+		for( i=0; i<nth; i++ )
+		{
+			ndeleted += L.th[i].ndeleted;
+			add_thread_free( &L, L.th + i );
+		}
+		free( L.th );
 	}
-	free( topolc ); free( lenc ); free( effc );
-	for( i=0; i<njobc; i++ ) free( bseq[i] );
-	free( bseq ); free( mseq1 ); free( mseq2 ); free( nlenc ); free( mergeoralign ); free( tmpseq );
 	free( alnleninnode ); free( nogaplen );
 
 	/* ---- output order: the existing sequences in tree order, each followed
@@ -1341,7 +1416,7 @@ int addsingle_align( const addsingle_opts *o, const scoring *sc, int njob, char 
 		{
 			if( realign[i].nnewres > 1 )
 			{
-				int zure = dorealignment_tree( ws, sc, c.alg, o->legacygapcost, njob, realign+i, seq, &fullseqlen, norg, t.topol, follows );
+				int zure = dorealignment_tree( ws, sc, c_alg, o->legacygapcost, njob, realign+i, seq, &fullseqlen, norg, t.topol, follows );
 				for( j=i+1; j<lenfull+1; j++ )
 					if( realign[j].nnewres )
 					{

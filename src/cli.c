@@ -1157,7 +1157,8 @@ static void addsingle_args_to_opts( const argvec *av, scoring_opts *so, addsingl
 			case 'N': ao->nevermemsave = 1; break;
 			case 'L': ao->legacygapcost = 1; break;
 			case 'd': case 'K': break;   /* multidist, addprofile = 0 */
-			case 'C': case 'W': i++; break;
+			case 'C': ao->nthreads = atoi( v ); i++; break;
+			case 'W': i++; break;
 			default: break;
 		}
 	}

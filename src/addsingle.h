@@ -30,6 +30,7 @@ typedef struct {
 	int use_fft, force_fft; /* -F, -G (only without constraints) */
 	int nevermemsave;       /* -N */
 	int legacygapcost;      /* -L */
+	int nthreads;           /* -C: added sequences in parallel */
 } addsingle_opts;
 
 void addsingle_opts_default( addsingle_opts *o );
