@@ -123,7 +123,7 @@ bisected over small commits), so testing has two levels:
 | M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
 | M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ all items; gate passed (96 regression cases, BAliBASE realcheck, 2000-case fuzz of 10 sets); see "M8 result" |
 | M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | ✅ 1.4-3.5x upstream on one thread, 3.9-7.3x on 16 (BAliBASE), all identical; see "M9 result" |
-| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | in progress: `--merge` ✅, `--large` with `--add` ✅, `--auto` >= 200000 ✅ (see M10 result) |
+| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | ✅ all four items (see "M10 result"); gate pending |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -659,6 +659,39 @@ message): both branches (one variant has a single 3100-residue sequence)
 identical to upstream with `--thread 0` and `16`.  Upstream 169 s /
 3.1 GB and 118 s / 6.8 GB; cmafft 156 s / 3.2 GB and 94 s / 7.1 GB (one
 thread; 16 threads barely help, splittbfast's grouping is serial).
+
+`--unalignlevel` / `--allowshift` / `--shiftpenalty` (2026-12-01), with
+`--globalpair` only (G-INS-1/i), as upstream allows.  Script logic in
+`cli.c`: `--allowshift` = `--unalignlevel 0.8` + shift penalty 2.0 unless
+given; any non-default value turns on `--nwildcard` and requires
+`--globalpair` (string test `unalignlevel != "0.0"`, so `0` counts);
+`unalignlevel > 0` zeroes the pair-stage offsets/extensions; "Specify sf!"
+exits 0.  Ported pieces:
+- `makedynamicmtx` / `dist2offset` (`scoring.c`);
+- pairwise (pairlocalalign 'A'): pairs with distance offset < 0 are
+  realigned with the lowered matrix for the constraints (distance kept);
+- tbfast: every merge uses the matrix of its tree height and the merged
+  profile cache is off (`cache_ok`);
+- dvtditr: `maxdistclass` (up to 11 classes: above 0.9 upstream's loop runs
+  off the end), class matrices, `distFromABranch` (path lengths on the
+  unrooted tree; built for `--unweight` too, as upstream), classifypairs,
+  and `partA__align_variousdist`'s match rows (per class: profile through
+  the class matrix, terms added one by one in upstream's order; then the
+  pairs counted in a class that is not theirs are subtracted).  The
+  per-column code lists matter for speed (a 26-code scan was 4x slower);
+- the shift penalty ("warp") in the refinement's segment aligner
+  (`partA__align` row and traceback, no extension term).  `dp_align11`
+  and `dp_align_profile` already had upstream's warp code; first checked
+  now.
+Not reached by any test: the subtraction (`match_calc_del`, "Found a
+complex grouping").  On a guide tree every leaf below a branch's lower
+node is equally far from it, so a pair can only land in a class that is
+not its own when branch lengths were clamped (non-monotone merges); ~140
+generated inputs (also `--merge` trees) never hit it.  Ported line by line.
+Verification: 8 regression cases; fuzz set `m10unalign` (levels, G-INS-1/i,
+`--allowshift`, `--shiftpenalty`, refused combinations): ~1900 cases +
+~550 with `--thread 4` identical (cases where upstream exceeds 600 s are
+skipped); ASan+UBSan clean on the new regression cases.
 
 ### Lessons for M2+
 

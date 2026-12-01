@@ -30,6 +30,19 @@ void dp_workspace_trim( dp_workspace *ws, size_t limit );
 double dp_align11( dp_workspace *ws, const scoring *sc, double dyn[26][26],
                    char *seq1, char *seq2, int alloclen, int headgp, int tailgp, char gapchar );
 
+/* --unalignlevel in the refinement (partA__align_variousdist): every pair
+ * of sequences across the two groups belongs to a distance class with its
+ * own matrix.  The match score of two columns is the sum over the classes
+ * of the class profiles (weights eff1s/eff2s) through the class matrix,
+ * minus the pairs counted in a class that is not theirs. */
+typedef struct {
+	int nclass;                 /* maxdistclass */
+	double (*mats)[26][26];     /* the matrix of each class */
+	double **eff1s, **eff2s;    /* [class][member]: the member's weight if it has a
+	                               pair in that class, else 0 */
+	int **which;                /* [i][j]: class of the pair */
+} dp_various;
+
 /* Arguments of the profile aligner beyond the two groups. */
 typedef struct {
 	double (*dyn)[26];      /* substitution matrix by residue code */
@@ -58,6 +71,8 @@ typedef struct {
 	 * that became stale.  Only without warp. */
 	const int *cancel;
 	int cancel_ver;
+	/* dp_align_profile_part only: class matrices (NULL: dyn for all pairs) */
+	const dp_various *various;
 } dp_profile_args;
 
 void dp_profile_args_default( dp_profile_args *a, const scoring *sc, double dyn[26][26] );
@@ -84,6 +99,7 @@ typedef struct {
 	 * *cancel != cancel_ver; for speculative work that became useless */
 	const int *cancel;
 	int cancel_ver;
+	const dp_various *various;   /* dp_falign_localhom: see dp_various */
 } dp_fft_args;
 
 /* FFT-anchored group alignment (MAFFT's Falign, algorithm 'A').  *fftlog

@@ -30,6 +30,8 @@ typedef struct {
 	char **newick;          /* dvtditr's guide tree (it always writes infile.tree) */
 	const merge_table *merge; /* -H (--merge): the tree keeps each sub-MSA together
 	                           and branches inside one are skipped; or NULL */
+	double specificity;     /* -s (--unalignlevel): pairs across the split are scored
+	                           with matrices by distance class (constraints only) */
 } refine_opts;
 
 void refine_opts_default( refine_opts *o );

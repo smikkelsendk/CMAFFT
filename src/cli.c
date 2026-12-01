@@ -604,8 +604,6 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 		o->termgapopt = " ";
 		/* the fragment, parttree and genafpair cases exited above */
 	}
-	if( atof( o->spfactor ) < 100.0 ) unsupported( "--allowshift / --shiftpenalty (shift penalty)" );
-	if( atof( o->unalignlevel ) > 0.0 && o->iterate > 0 ) unsupported( "--unalignlevel with --maxiterate (G-INS-i)" );
 
 	if( o->iterate > 16 ) o->iterate = 16;   /* iteratelimit for BAATARI2 */
 
@@ -931,7 +929,8 @@ static void dvtditr_args_to_opts( const argvec *av, scoring_opts *so, refine_opt
 			case 'K': ro->nadd = atoi( v ); i++; break;
 			case 'B': ro->bunkatsu = 0; break;
 			case 'C': ro->nthreads = atoi( v ); i++; break;   /* numthreadsit */
-			case 'E': case 's': case 'p': i++; break;
+			case 's': ro->specificity = atof( v ); i++; break;
+			case 'E': case 'p': i++; break;
 			default: break;
 		}
 	}

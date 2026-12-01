@@ -1849,7 +1849,7 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
  * partSalignmm.c); terminal gaps are always scored (outgap == 1). */
 static void traceback_part( double *impwmpt, double **imp, char **seq1, char **seq2, char **mseq1, char **mseq2,
                             int **ijp, int icyc, int jcyc, int start1, int start2, const int *gapmap1, const int *gapmap2,
-                            char gap )
+                            char gap, const int *warpis, const int *warpjs, int warpbase )
 {
 	int i, j, l, iin, jin, ifi, jfi, k, limk;
 	int lgth1 = (int)strlen( seq1[0] ), lgth2 = (int)strlen( seq2[0] );
@@ -1872,7 +1872,12 @@ static void traceback_part( double *impwmpt, double **imp, char **seq1, char **s
 	limk = lgth1+lgth2+1;
 	for( k=0; k<limk; k++ )
 	{
-		if( ijp[iin][jin] < 0 )
+		if( warpis && ijp[iin][jin] >= warpbase )
+		{
+			ifi = warpis[ijp[iin][jin]-warpbase];
+			jfi = warpjs[ijp[iin][jin]-warpbase];
+		}
+		else if( ijp[iin][jin] < 0 )
 		{
 			ifi = iin-1; jfi = jin+ijp[iin][jin];
 		}
@@ -1883,6 +1888,25 @@ static void traceback_part( double *impwmpt, double **imp, char **seq1, char **s
 		else
 		{
 			ifi = iin-1; jfi = jin-1;
+		}
+		if( ifi == -warpbase && jfi == -warpbase )
+		{
+			/* a shift back to the start: the rest unaligned */
+			l = iin;
+			while( --l >= 0 )
+			{
+				for( i=0; i<icyc; i++ ) *--mseq1[i] = seq1[i][l];
+				for( j=0; j<jcyc; j++ ) *--mseq2[j] = gap;
+				k++;
+			}
+			l = jin;
+			while( --l >= 0 )
+			{
+				for( i=0; i<icyc; i++ ) *--mseq1[i] = gap;
+				for( j=0; j<jcyc; j++ ) *--mseq2[j] = seq2[j][l];
+				k++;
+			}
+			break;
 		}
 		l = iin - ifi;
 		while( --l )
@@ -1908,6 +1932,145 @@ static void traceback_part( double *impwmpt, double **imp, char **seq1, char **s
 	}
 }
 
+/* --- partA__align_variousdist's match rows --------------------------- */
+
+/* the codes present in each column of a class profile, ascending
+ * (upstream's doublework/intwork lists): column j has entries
+ * start[j] .. start[j+1]-1 */
+typedef struct { int *start, *code; double *val; } col_list;
+
+typedef struct {
+	int lgth1, lgth2;
+	double **cpmx1s[11], **cpmx2s[11];   /* [class][code][column]; at most 11 classes */
+	col_list cols1[11], cols2[11];
+	int nmask[11], *mask1[11], *mask2[11];
+} various_ws;
+
+static void col_list_build( col_list *cl, double **cpmx, int nalphabets, int lgth )
+{
+	int j, l, n = 0;
+	cl->start = xcalloc( lgth + 1, sizeof( int ) );
+	for( j=0; j<lgth; j++ ) for( l=0; l<nalphabets; l++ ) if( cpmx[l][j] ) n++;
+	cl->code = xcalloc( n + 1, sizeof( int ) );
+	cl->val = xcalloc( n + 1, sizeof( double ) );
+	n = 0;
+	for( j=0; j<lgth; j++ )
+	{
+		cl->start[j] = n;
+		for( l=0; l<nalphabets; l++ )
+			if( cpmx[l][j] ) { cl->code[n] = l; cl->val[n] = cpmx[l][j]; n++; }
+	}
+	cl->start[lgth] = n;
+}
+
+/* match_calc_add: match[j] += sum over the codes l present in column j of
+ * cpmxB (ascending) of scarr[l] * cpmxB[l][j], one term at a time */
+static void match_calc_add( int nalphabets, double (*mtx)[26], double *match, double **cpmxA, const col_list *colsB,
+                            int i1, int lgthB )
+{
+	double scarr[26];
+	int j, l, e;
+	for( l=0; l<nalphabets; l++ )
+	{
+		scarr[l] = 0.0;
+		for( j=0; j<nalphabets; j++ )
+			scarr[l] += mtx[j][l] * cpmxA[j][i1];
+	}
+	for( j=0; j<lgthB; j++ )
+	{
+		double mj = match[j];
+		for( e=colsB->start[j]; e<colsB->start[j+1]; e++ ) mj += scarr[colsB->code[e]] * colsB->val[e];
+		match[j] = mj;
+	}
+}
+
+/* match_calc_del: take out the pairs (mask) that were counted in class
+ * mid but belong to another one */
+static void match_calc_del( const scoring *sc, double (*mtx)[26], double *match, char **seqA, const double *effA,
+                            char **seqB, const double *effB, int i1, int lgthB, int nmask, const int *maskA, const int *maskB )
+{
+	int k, m;
+	for( k=0; k<lgthB; k++ )
+		for( m=0; m<nmask; m++ )
+		{
+			int i = maskA[m], j = maskB[m];
+			int c1 = sc->amino_n[(unsigned char)seqA[i][i1]];
+			int c2 = sc->amino_n[(unsigned char)seqB[j][k]];
+			if( seqA[i][i1] == '-' || seqB[j][k] == '-' ) continue;
+			if( c1 < 0 || c2 < 0 ) continue;
+			match[k] -= mtx[c1][c2] * effA[i] * effB[j];
+		}
+}
+
+static void various_init( various_ws *v, const scoring *sc, const dp_various *d, char **seq1, char **seq2,
+                          int icyc, int jcyc, int lgth1, int lgth2 )
+{
+	int c, i, j;
+	if( d->nclass > 11 ) { fprintf( stderr, "cmafft: too many distance classes\n" ); exit( 1 ); }
+	v->lgth1 = lgth1;
+	v->lgth2 = lgth2;
+	for( c=0; c<d->nclass; c++ )
+	{
+		v->cpmx1s[c] = alloc_rows( sc->nalphabets, lgth1+2 );
+		v->cpmx2s[c] = alloc_rows( sc->nalphabets, lgth2+2 );
+		dpu_cpmx_calc_new( sc, seq1, v->cpmx1s[c], d->eff1s[c], lgth1, icyc );
+		dpu_cpmx_calc_new( sc, seq2, v->cpmx2s[c], d->eff2s[c], lgth2, jcyc );
+		col_list_build( &v->cols1[c], v->cpmx1s[c], sc->nalphabets, lgth1 );
+		col_list_build( &v->cols2[c], v->cpmx2s[c], sc->nalphabets, lgth2 );
+		v->nmask[c] = 0;
+		v->mask1[c] = v->mask2[c] = NULL;
+		for( i=0; i<icyc; i++ ) for( j=0; j<jcyc; j++ )
+			if( d->eff1s[c][i] * d->eff2s[c][j] != 0.0 && c != d->which[i][j] )
+			{
+				v->mask1[c] = realloc( v->mask1[c], sizeof( int ) * ( v->nmask[c] + 1 ) );
+				v->mask2[c] = realloc( v->mask2[c], sizeof( int ) * ( v->nmask[c] + 1 ) );
+				if( !v->mask1[c] || !v->mask2[c] ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
+				v->mask1[c][v->nmask[c]] = i;
+				v->mask2[c][v->nmask[c]] = j;
+				v->nmask[c]++;
+			}
+	}
+	for( c=0; c<d->nclass; c++ ) if( v->nmask[c] ) break;
+	if( c < d->nclass ) fprintf( stderr, "Found a complex grouping. This step may be a bit slow.\n" );
+}
+
+static void various_free( various_ws *v, const scoring *sc, const dp_various *d )
+{
+	int c, i;
+	for( c=0; c<d->nclass; c++ )
+	{
+		for( i=0; i<sc->nalphabets; i++ ) { free( v->cpmx1s[c][i] ); free( v->cpmx2s[c][i] ); }
+		free( v->cpmx1s[c] ); free( v->cpmx2s[c] );
+		free( v->mask1[c] ); free( v->mask2[c] );
+		free( v->cols1[c].start ); free( v->cols1[c].code ); free( v->cols1[c].val );
+		free( v->cols2[c].start ); free( v->cols2[c].code ); free( v->cols2[c].val );
+	}
+}
+
+/* initverticalw (side 1: rows of group 2 against column 0 of group 1, the
+ * roles swapped) or a row of group 1 against group 2 */
+static void various_match( const various_ws *v, const scoring *sc, const dp_various *d, double *match, int swapped,
+                           char **seq1, const double *eff1, char **seq2, const double *eff2, int i1 )
+{
+	int c, lgthB = swapped ? v->lgth1 : v->lgth2;
+	for( c=0; c<lgthB; c++ ) match[c] = 0.0;   /* fillzero */
+	for( c=0; c<d->nclass; c++ )
+	{
+		if( swapped )
+		{
+			match_calc_add( sc->nalphabets, d->mats[c], match, v->cpmx2s[c], &v->cols1[c], i1, lgthB );
+			if( v->nmask[c] )
+				match_calc_del( sc, d->mats[c], match, seq2, eff2, seq1, eff1, i1, lgthB, v->nmask[c], v->mask2[c], v->mask1[c] );
+		}
+		else
+		{
+			match_calc_add( sc->nalphabets, d->mats[c], match, v->cpmx1s[c], &v->cols2[c], i1, lgthB );
+			if( v->nmask[c] )
+				match_calc_del( sc, d->mats[c], match, seq1, eff1, seq2, eff2, i1, lgthB, v->nmask[c], v->mask1[c], v->mask2[c] );
+		}
+	}
+}
+
 double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_profile_args *a,
                               char **seq1, char **seq2, double *eff1, double *eff2, int icyc, int jcyc, int alloclen,
                               double **imp, double *impmatch, int start1, int start2,
@@ -1923,8 +2086,12 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 	double **cpmx1, **cpmx2, *initverticalw, *lastverticalw;
 	double (*dyn)[26] = a->dyn;
 	char **mseq1, **mseq2, *mseqbuf;
-
-	if( sc->trywarp ) { fprintf( stderr, "cmafft: shift penalty is not supported with constraints\n" ); exit( 1 ); }
+	various_ws vw = { 0 };
+	/* shift penalty (trywarp, no extension term here: USE_PENALTY_EX 0) */
+	double fpenalty_shift = (double)sc->penalty_shift;
+	int warpbase, warpn = 0, *warpis = NULL, *warpjs = NULL;
+	int *warpi = NULL, *warpj = NULL, *prevwarpi = NULL, *prevwarpj = NULL;
+	double *wmrecords = NULL, *prevwmrecords = NULL;
 
 	lgth1 = (int)strlen( seq1[0] );
 	lgth2 = (int)strlen( seq2[0] );
@@ -1948,6 +2115,18 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 			while( j ) seq2[i][--j] = a->gapchar;
 		}
 		return 0.0;
+	}
+
+	warpbase = lgth1 + lgth2;
+	if( sc->trywarp )
+	{
+		wmrecords = xcalloc( lgth2+1, sizeof( double ) );
+		prevwmrecords = xcalloc( lgth2+1, sizeof( double ) );
+		warpi = xcalloc( lgth2+1, sizeof( int ) );
+		warpj = xcalloc( lgth2+1, sizeof( int ) );
+		prevwarpi = xcalloc( lgth2+1, sizeof( int ) );
+		prevwarpj = xcalloc( lgth2+1, sizeof( int ) );
+		for( i=0; i<lgth2+1; i++ ) prevwarpi[i] = prevwarpj[i] = warpi[i] = warpj[i] = -warpbase;
 	}
 
 	grow_profile( ws, nalphabets, lgth1, lgth2 );
@@ -2025,10 +2204,19 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 
 	nrows1 = prof_rows( cpmx1, nalphabets, lgth1+1, rows1 );
 	nrows2 = prof_rows( cpmx2, nalphabets, lgth2, rows2 );
-	match_calc( ws, dyn, initverticalw, cpmx2, rows2, nrows2, cpmx1, rows1, nrows1, 0, lgth1 );
+	if( a->various )
+	{
+		various_init( &vw, sc, a->various, seq1, seq2, icyc, jcyc, lgth1, lgth2 );
+		various_match( &vw, sc, a->various, initverticalw, 1, seq1, eff1, seq2, eff2, 0 );
+	}
+	else
+		match_calc( ws, dyn, initverticalw, cpmx2, rows2, nrows2, cpmx1, rows1, nrows1, 0, lgth1 );
 	for( i=0; i<lgth1; i++ )   /* part_imp_match_out_vead_tate_gapmap */
 		initverticalw[i] += imp[start1+gapmap1[i]][gapmap2[0]+start2];
-	match_calc( ws, dyn, currentw, cpmx1, rows1, nrows1, cpmx2, rows2, nrows2, 0, lgth2 );
+	if( a->various )
+		various_match( &vw, sc, a->various, currentw, 0, seq1, eff1, seq2, eff2, 0 );
+	else
+		match_calc( ws, dyn, currentw, cpmx1, rows1, nrows1, cpmx2, rows2, nrows2, 0, lgth2 );
 	for( j=0; j<lgth2; j++ )   /* part_imp_match_out_vead_gapmap */
 		currentw[j] += imp[gapmap1[0]+start1][start2+gapmap2[j]];
 
@@ -2053,7 +2241,10 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 		currentw = wtmp;
 		previousw[0] = initverticalw[i-1];
 
-		match_calc( ws, dyn, currentw, cpmx1, rows1, nrows1, cpmx2, rows2, nrows2, i, lgth2 );
+		if( a->various )
+			various_match( &vw, sc, a->various, currentw, 0, seq1, eff1, seq2, eff2, i );
+		else
+			match_calc( ws, dyn, currentw, cpmx1, rows1, nrows1, cpmx2, rows2, nrows2, i, lgth2 );
 		{
 			const double *row = imp[gapmap1[i]+start1];
 			for( j=0; j<lgth2; j++ ) currentw[j] += row[start2+gapmap2[j]];
@@ -2068,8 +2259,65 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 
 		if( dp_cancelled( a, i ) )
 		{
+			if( a->various ) various_free( &vw, sc, a->various );
 			free( mseq1 ); free( mseq2 ); free( mseqbuf );
+			free( wmrecords ); free( prevwmrecords ); free( warpi ); free( warpj );
+			free( prevwarpi ); free( prevwarpj ); free( warpis ); free( warpjs );
 			return 0.0;
+		}
+		if( sc->trywarp )
+		{
+			/* partA__align's row with the shift penalty, as written */
+			double *prevwmrecordspt = prevwmrecords, *wmrecordspt = wmrecords+1, *wmrecords1pt = wmrecords;
+			int *warpipt = warpi+1, *warpjpt = warpj+1;
+			double w = 0.0, curm;
+			for( j=1; j<lastj; j++ )
+			{
+				int ij = 0;
+				w = previousw[j-1];
+				if( ( g = mi + fgcp2[j-1] * gf1va ) > w ) { w = g; ij = -( j - mpi ); }
+				if( ( g = previousw[j-1] + ogcp2[j] * gf1vapre ) > mi ) { mi = g; mpi = j-1; }
+				if( ( g = m[j] + fgcp1va * gapfreq2[j] ) > w ) { w = g; ij = +( i - mp[j] ); }
+				if( ( g = previousw[j-1] + ogcp1va * gapfreq2[j-1] ) > m[j] ) { m[j] = g; mp[j] = i-1; }
+				if( ( g = *prevwmrecordspt++ + fpenalty_shift ) > w )
+				{
+					if( warpn && prevwarpi[j-1] == warpis[warpn-1] && prevwarpj[j-1] == warpjs[warpn-1] )
+						ij = warpbase + warpn - 1;
+					else
+					{
+						ij = warpbase + warpn;
+						warpis = realloc( warpis, sizeof( int ) * ( warpn+1 ) );
+						warpjs = realloc( warpjs, sizeof( int ) * ( warpn+1 ) );
+						if( !warpis || !warpjs ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
+						warpis[warpn] = prevwarpi[j-1];
+						warpjs[warpn] = prevwarpj[j-1];
+						warpn++;
+					}
+					w = g;
+				}
+				curm = currentw[j] + w;
+				if( *wmrecords1pt > *wmrecordspt )
+				{
+					*wmrecordspt = *wmrecords1pt;
+					*warpipt = *( warpipt-1 );
+					*warpjpt = *( warpjpt-1 );
+				}
+				if( curm > *wmrecordspt )
+				{
+					*wmrecordspt = curm;
+					*warpipt = i;
+					*warpjpt = j;
+				}
+				wmrecordspt++; wmrecords1pt++; warpipt++; warpjpt++;
+				ijp[i][j] = ij;
+				currentw[j] += w;
+			}
+			wm = w;
+			lastverticalw[i] = currentw[lgth2-1];
+			memcpy( prevwmrecords, wmrecords, lastj * sizeof( double ) );
+			memcpy( prevwarpi, warpi, lastj * sizeof( int ) );
+			memcpy( prevwarpj, warpj, lastj * sizeof( int ) );
+			continue;
 		}
 		{
 			/* upstream's row loop (as in dp_align_profile), indexed and
@@ -2105,7 +2353,8 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 		char **r1 = xcalloc( icyc, sizeof( char * ) ), **r2 = xcalloc( jcyc, sizeof( char * ) );
 		memcpy( r1, mseq1, icyc * sizeof( char * ) );
 		memcpy( r2, mseq2, jcyc * sizeof( char * ) );
-		traceback_part( impmatch, imp, seq1, seq2, r1, r2, ijp, icyc, jcyc, start1, start2, gapmap1, gapmap2, a->gapchar );
+		traceback_part( impmatch, imp, seq1, seq2, r1, r2, ijp, icyc, jcyc, start1, start2, gapmap1, gapmap2, a->gapchar,
+		                warpis, warpjs, warpbase );
 		resultlen = (int)strlen( r1[0] );
 		if( alloclen < resultlen || resultlen > MAXRESULTLEN )
 		{
@@ -2118,8 +2367,12 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 		free( r1 );
 		free( r2 );
 	}
+	if( a->various ) various_free( &vw, sc, a->various );
+	free( wmrecords ); free( prevwmrecords ); free( warpi ); free( warpj );
+	free( prevwarpi ); free( prevwarpj ); free( warpis ); free( warpjs );
 	free( mseq1 );
 	free( mseq2 );
 	free( mseqbuf );
 	return wm;
 }
+

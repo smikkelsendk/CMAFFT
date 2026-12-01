@@ -116,7 +116,12 @@ OPTION_SETS["m10unalign"] = OPTION_SETS["m1"] + [
     ["--treeout"], ["--retree", "0"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
-    "m10unalign": [["--globalpair", "--unalignlevel", u] for u in ("0.1", "0.3", "0.5", "0.5", "0.8", "0.8", "1.0", "0", "0.0")]
+    "m10unalign": [["--globalpair", "--unalignlevel", u] + it for u in ("0.1", "0.3", "0.5", "0.8", "0.95", "1.0", "0", "0.0")
+                   for it in ([], ["--maxiterate", "1000"], ["--maxiterate", "2"])]
+                  + [["--globalpair", "--allowshift"] + it + u for it in ([], ["--maxiterate", "1000"], ["--maxiterate", "2"])
+                     for u in ([], [], ["--unalignlevel", "0"], ["--unalignlevel", "0.3"])]
+                  + [["--globalpair", "--shiftpenalty", sp, "--maxiterate", "2"] for sp in ("1.5", "5", "20", "0.5", "x")]
+                  + [["--localpair", "--allowshift"], ["--genafpair", "--allowshift"], ["--allowshift"]]
                   + [["--localpair", "--unalignlevel", "0.5"], ["--globalpair", "--unalignlevel", "1.5"],
                      ["--unalignlevel", "0.5"], ["--auto", "--unalignlevel", "0.3"]],
     "m10largeadd": [["--large"], ["--memsavetree"]],

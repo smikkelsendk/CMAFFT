@@ -1232,6 +1232,7 @@ double dp_falign_localhom( dp_workspace *ws, const scoring *sc, const dp_fft_arg
 	pa.gapchar = '-';
 	pa.cancel = fa->cancel;
 	pa.cancel_ver = fa->cancel_ver;
+	pa.various = fa->various;
 
 	for( i=0; i<count-1; i++ )
 	{

@@ -68,6 +68,7 @@ void refine_opts_default( refine_opts *o )
 	o->treenames = NULL;
 	o->newick = NULL;
 	o->merge = NULL;
+	o->specificity = 0.0;
 }
 
 /* ---- dndpre ------------------------------------------------------------ */
@@ -412,6 +413,49 @@ static void weight_from_branch( const wtree *w, const rtree *t, double *result, 
 	weight_rec( result, top, btm );
 }
 
+/* distFromABranch: the length of the path from branch (step, side) to
+ * every leaf (for --unalignlevel's distance classes) */
+static void dist_rec( double *result, const tnode *ob, const tnode *op )
+{
+	int dir_ch[2], dir_pa, i, m;
+	if( is_leaf( ob ) ) return;
+	other_two( ob, op, dir_ch, &dir_pa );
+	for( i=0; ( m = ob->members[dir_ch[0]][i] ) != -1; i++ ) result[m] += ob->length[dir_ch[0]];
+	dist_rec( result, ob->children[dir_ch[0]], ob );
+	for( i=0; ( m = ob->members[dir_ch[1]][i] ) != -1; i++ ) result[m] += ob->length[dir_ch[1]];
+	dist_rec( result, ob->children[dir_ch[1]], ob );
+}
+
+static void dist_from_branch( const wtree *w, const rtree *t, double *result, int step, int lorr )
+{
+	int n = t->n, i;
+	const tnode *st, *top, *btm;
+
+	if( n == 2 )
+	{
+		result[0] = t->len[0][0];
+		result[1] = t->len[0][1];
+		return;
+	}
+	st = w->node;
+	if( step == n-2 )
+	{
+		top = st[n-2].children[0];
+		btm = st + n-3;
+	}
+	else
+	{
+		for( i=0; i<3; i++ )
+			if( st[step].members[i][0] == t->topol[step][lorr][0] ) break;
+		if( i == 3 ) fatal( "Incorrect call of distFromABranch." );
+		btm = st[step].children[i];
+		top = st + step;
+	}
+	for( i=0; i<n; i++ ) result[i] = 0.0;
+	dist_rec( result, btm, top );
+	dist_rec( result, top, btm );
+}
+
 /* ---- conserved blocks (searchAnchors) ---------------------------------- */
 
 static int search_anchors( const scoring *sc, int nseq, char **seq, int *centers )
@@ -469,6 +513,10 @@ typedef struct {
 	const scoring *sc;
 	const rtree *t;
 	const wtree *w;        /* NULL without branch weights */
+	const wtree *dw;       /* the unrooted tree for distFromABranch (--unalignlevel) */
+	/* --unalignlevel: distance classes (maxdistclass) and their matrices */
+	int nclass;
+	double (*classmats)[26][26];
 	int weight;            /* 4: branch weights, 0: unweighted */
 	int niter;
 	int alloclen;
@@ -513,6 +561,9 @@ typedef struct trial_slot {
 	char **mseq1, **mseq2;
 	int *memlist1, *memlist2;
 	char *pair;
+	/* --unalignlevel: distances from the branch, classes of the pairs */
+	double *distarr;
+	dp_various various;
 	/* the trial and its result */
 	int state;             /* SLOT_FREE, SLOT_QUEUED, SLOT_RUNNING, SLOT_DONE */
 	long seq;              /* position in the sequence of trials */
@@ -524,7 +575,7 @@ typedef struct trial_slot {
 
 enum { SLOT_FREE, SLOT_QUEUED, SLOT_RUNNING, SLOT_DONE };
 
-static void slot_init( trial_slot *t, int nseq, int alloclen, int constraint )
+static void slot_init( trial_slot *t, int nseq, int alloclen, int constraint, int nclass )
 {
 	int i;
 	memset( t, 0, sizeof *t );
@@ -540,6 +591,20 @@ static void slot_init( trial_slot *t, int nseq, int alloclen, int constraint )
 	t->memlist1 = xcalloc( nseq + 1, sizeof( int ) );
 	t->memlist2 = xcalloc( nseq + 1, sizeof( int ) );
 	t->pair = xcalloc( nseq, 1 );
+	if( nclass )
+	{
+		t->distarr = xcalloc( nseq, sizeof( double ) );
+		t->various.nclass = nclass;
+		t->various.eff1s = xcalloc( nclass, sizeof( double * ) );
+		t->various.eff2s = xcalloc( nclass, sizeof( double * ) );
+		for( i=0; i<nclass; i++ )
+		{
+			t->various.eff1s[i] = xcalloc( nseq, sizeof( double ) );
+			t->various.eff2s[i] = xcalloc( nseq, sizeof( double ) );
+		}
+		t->various.which = xcalloc( nseq, sizeof( int * ) );
+		for( i=0; i<nseq; i++ ) t->various.which[i] = xcalloc( nseq, sizeof( int ) );
+	}
 }
 
 static void slot_free( trial_slot *t, int nseq )
@@ -558,6 +623,14 @@ static void slot_free( trial_slot *t, int nseq )
 	free( t->mseq1 ); free( t->mseq2 );
 	free( t->memlist1 ); free( t->memlist2 );
 	free( t->pair );
+	if( t->distarr )
+	{
+		for( i=0; i<t->various.nclass; i++ ) { free( t->various.eff1s[i] ); free( t->various.eff2s[i] ); }
+		free( t->various.eff1s ); free( t->various.eff2s );
+		for( i=0; i<nseq; i++ ) free( t->various.which[i] );
+		free( t->various.which );
+		free( t->distarr );
+	}
 }
 
 /* one segment being refined */
@@ -599,6 +672,7 @@ static void run_trial( seg_run *r, trial_slot *t )
 	s1 = t->memlist1[0];
 	s2 = t->memlist2[0];
 
+	if( c->nclass ) dist_from_branch( c->dw, tr, t->distarr, l, k );
 	if( c->weight == 0 )
 		for( i=0; i<locnjob; i++ ) t->effarr[i] = 1.0;
 	else
@@ -609,6 +683,30 @@ static void run_trial( seg_run *r, trial_slot *t )
 
 	clus1 = gather( t->memlist1, aseq, t->mseq1, t->effarr1, t->effarr, c->o->minimumweight );
 	clus2 = gather( t->memlist2, aseq, t->mseq2, t->effarr2, t->effarr, c->o->minimumweight );
+
+	if( c->nclass )
+	{
+		/* classifypairs (smalldistmtx from distontree, USEDISTONTREE) */
+		dp_various *v = &t->various;
+		int cl, jj, im, jm;
+		v->mats = c->classmats;
+		for( cl=0; cl<c->nclass; cl++ )
+		{
+			for( i=0; i<clus1; i++ ) v->eff1s[cl][i] = 0.0;
+			for( jj=0; jj<clus2; jj++ ) v->eff2s[cl][jj] = 0.0;
+		}
+		for( i=0; ( im = t->memlist1[i] ) != -1; i++ )
+			for( jj=0; ( jm = t->memlist2[jj] ) != -1; jj++ )
+			{
+				double sd = t->distarr[im] + t->distarr[jm];
+				cl = (int)( sd / 2.0 * 10 );   /* ndistclass */
+				if( cl >= c->nclass ) cl = c->nclass - 1;
+				v->eff1s[cl][i] = t->effarr1[i];
+				v->eff2s[cl][jj] = t->effarr2[jj];
+				v->which[i][jj] = cl;
+			}
+		fa.various = v;
+	}
 
 	t->mscore = sp_intergroup_score( c->sc, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, length );
 	if( stale( r, t ) ) return;
@@ -962,6 +1060,25 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 	c.fa.kobetsubunkatsu = 1;
 	c.fa.fftkeika = 1;
 	if( o->constraint ) c.lh = lh;
+	if( o->specificity != 0.0 )
+	{
+		/* calcmaxdistclass, makescoringmatrices (ndistclass 10) */
+		int cl;
+		double rep;
+		if( !c.lh ) { fprintf( stderr, "cmafft: --unalignlevel needs the constraints (G-INS-i)\n" ); exit( 1 ); }
+		for( cl=0; cl<10; cl++ )
+		{
+			rep = (double) 2 * cl / 10;
+			if( scoring_dist2offset( o->specificity, rep ) == 0.0 ) break;
+		}
+		c.nclass = cl + 1;   /* 11 when no class has offset 0 (--unalignlevel > 0.9) */
+		c.classmats = xcalloc( c.nclass, sizeof *c.classmats );
+		for( cl=0; cl<c.nclass; cl++ )
+		{
+			rep = (double) 2 * cl / 10;
+			scoring_dynamic_matrix( sc, o->specificity, rep * 0.5, c.classmats[cl] );
+		}
+	}
 	if( nlenmax > 50000 && !o->nevermemsave && !c.lh )
 	{
 		fprintf( stderr, "\nnlenmax=%d, Switching to the memsave mode\n", nlenmax );
@@ -1020,11 +1137,12 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 		c.zeros = xcalloc( nseq, sizeof( double ) );
 	}
 
-	if( c.weight == 4 && nseq > 2 )
+	if( ( c.weight == 4 || o->specificity != 0.0 ) && nseq > 2 )
 	{
 		wtree_build( &w, &t );
 		wtree_branch_weights( &w, &t );
-		c.w = &w;
+		if( c.weight == 4 ) c.w = &w;
+		c.dw = &w;
 	}
 
 	if( o->merge )
@@ -1072,7 +1190,7 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 		if( c.nslots > 1 && c.nslots * slotmem > 2e9 ) c.nslots = (int)( 2e9 / slotmem );
 		if( c.nslots < 1 ) c.nslots = 1;
 		c.slots = xcalloc( c.nslots, sizeof( trial_slot ) );
-		for( i=0; i<c.nslots; i++ ) slot_init( c.slots + i, nseq, c.alloclen, c.lh != NULL );
+		for( i=0; i<c.nslots; i++ ) slot_init( c.slots + i, nseq, c.alloclen, c.lh != NULL, c.nclass );
 		c.nworkers = c.nslots > 1 ? c.nslots : 0;
 	}
 	{
@@ -1097,7 +1215,8 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 	free( c.zeros );
 
 	free( c.skip );
-	if( c.w ) wtree_free( &w, nseq );
+	if( c.dw ) wtree_free( &w, nseq );
+	free( c.classmats );
 	rtree_free( &t );
 	free( steps );
 	free( anchors );

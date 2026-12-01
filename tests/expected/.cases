@@ -1,3 +1,1 @@
-gins1_unalign_p	--globalpair --unalignlevel 0.8 $D/p_med.fa
-gins1_unalign_rhodopsin	--globalpair --unalignlevel 0.3 $D/rhodopsin.fa
-gins1_unalign_d	--globalpair --unalignlevel 0.5 --clustalout $D/d_small.fa
+ginsi_unalign_p	--globalpair --maxiterate 1000 --unalignlevel 0.8 $D/p_small.fa

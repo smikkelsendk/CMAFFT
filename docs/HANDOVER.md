@@ -1,4 +1,4 @@
-# Handover note (2026-12-01, M10 in progress: more options)
+# Handover note (2026-12-01, M10 done: --merge, --large --add, --auto >= 200000, --unalignlevel/--allowshift)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -73,7 +73,7 @@ modes are out of scope. The user is fine with C (no C++).
   (>= 80 seqs): 1.4-3.5x upstream on one thread, 3.9-7.3x on 16.
 - Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
   option"): `--fastaparttree`, `--memsave`, `--seed`, `--text`,
-  `--weighti`, `--unalignlevel/--allowshift`, `--10merpair` with
+  `--weighti`, `--10merpair` with
   fragments, `--addtotop/--addtoroot/--addprofile/--compactmapout`,
   `--large` with the pair options or `--parttree` (also when `--auto`
   picks parttree on >= 200000 sequences),
@@ -287,7 +287,7 @@ regression cases, a fuzz option set and `make quick`; gate at the end:
 1. `--merge` ✅ (merge.c, constrained tree; see "M10 result" in PLAN.md);
 2. `--large` with `--add` ✅ (only the refusal was lifted);
 3. `--auto` on >= 200000 sequences ✅ (parttree; checked by hand, see PLAN);
-4. `--unalignlevel` / `--allowshift`.
+4. `--unalignlevel` / `--allowshift` ✅ (G-INS-1/i; see PLAN "M10 result").
 The order is a judgement of how much each is used (no usage data).
 
 ## Other candidates (not decided)
