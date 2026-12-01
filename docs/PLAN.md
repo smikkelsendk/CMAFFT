@@ -97,6 +97,7 @@ Rules:
 | M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | ✅ +13 (64 cases) |
 | M5 | `parttree` | ✅ +2 (66 cases, the whole corpus) |
 | M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | ✅ threads (output independent of the thread count) + first kernel work; see M6 result |
+| M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline, then continued performance work against it | identical on all real inputs; final speed table at the end |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -424,6 +425,14 @@ cases differ); a tree scheduler that ignores the dependencies (45/60 m1,
 18/30 m3); `match_calc` summing in reverse order (1/100 m2: the order of
 additions rarely reaches the output, so the exactness of the dense
 `match_calc` rests on the argument above and on `diff_profile`).
+
+### Next: real-data harness (M7)
+
+Agreed 2026-12-01: identity on real data now (it is a regression test
+for the remaining kernel work, which the fuzz checks weakly), a speed
+baseline now to steer optimisation, the final benchmark table at the end.
+Accuracy benchmarks are unnecessary (byte-identical output = MAFFT's
+scores).  Details and steps in HANDOVER.md, "Next".
 
 ### Lessons for M2+
 

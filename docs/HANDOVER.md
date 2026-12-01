@@ -180,7 +180,34 @@ None (M3-M5 committed as d8c834f, M6 threads as the commit after it).
 
 ## Next
 
-Performance, single-threaded: A__align's DP loop (`dp_align_profile`,
+**First: real-data harness (decided with the user, 2026-12-01).**  Before
+more performance work, add a harness that runs real alignment benchmarks
+through upstream and cmafft, so later optimisations are checked and
+profiled on real data, not only on simulated inputs:
+
+1. Ask the user whether to download the datasets or use their copies:
+   BAliBASE 3 (lbgi.fr; ~218 reference sets + full-length variants) and a
+   few HomFam families (large families, 10^3-10^5 sequences).  Put them in
+   a git-ignored `bench/` (like `ref/`), never in git.
+2. `tools/realbench.sh` (or .py): for each input x mode (`--auto`,
+   FFT-NS-2, FFT-NS-i, L-INS-i, G-INS-i, E-INS-i, `--parttree`), run
+   upstream `--thread 0`, cmafft `--thread 0` and `--thread 16`; compare
+   bytes; record wall time and peak memory (`/usr/bin/time -f "%e %M"`);
+   print a table like "M6 result".  Skip L/G/E-INS on large sets
+   (> ~200 sequences) and cap upstream runtime per case.
+3. `make realcheck`: BAliBASE x all modes, identity only (too slow for
+   `make check`).  Rerun it after every kernel optimisation: an FP-order
+   change shows in only ~1/100 fuzz cases (M6 mutation check).
+4. Take a speed baseline on a few real families now and profile them; the
+   hot spots may differ from the simulated `gen_testdata` inputs
+   (anchors, gap patterns, refinement accept rate).
+
+Accuracy (SP/TC with `bali_score`) needs no run: output is byte-identical
+to MAFFT 7.526, so the scores are MAFFT's.  The final published speed
+table (and big HomFam FFT-NS-i runs, hours single-threaded) comes at the
+end of development.
+
+Then performance, single-threaded: A__align's DP loop (`dp_align_profile`,
 ~45% of FFT-NS-i) and `match_calc` (~40%) dominate refinement; the DP
 loop is latency-bound on the horizontal chain (a two-pass split was
 slower).  Refinement speedup from threads is limited by accepts: every
