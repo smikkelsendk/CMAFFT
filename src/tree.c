@@ -1,6 +1,7 @@
 /* tree: guide trees and sequence weights.
  *
  * Ports of fixed_musclesupg_double_realloc_nobk_halfmtx_memsave(),
+ * compacttreegivendist() + reformattree(),
  * topolorderz() and counteff_simple_double_nostatic_memsave() from MAFFT's
  * mltaln9.c.  Tie-breaking and floating point order follow upstream.
  *
@@ -291,4 +292,125 @@ void guide_tree_weights( int nseq, guide_step *steps, double *node )
 
 	free( rootnode );
 	free( eff );
+}
+
+/* ---- compact tree (compacttreegivendist, reformat_younger0_rec) -------- */
+
+typedef struct ctnode {
+	struct ctnode *parent, *child0, *child1;
+	double height, len0, len1;
+	int rep0, rep1;
+} ctnode;
+
+void guide_tree_compact( int njob, const double *mindists, const int *neighbors, guide_step *steps )
+{
+	ctnode *treept = xcalloc( (size_t)njob*2, sizeof( ctnode ) );
+	ctnode *p, *b, *root, **stack;
+	int i, n, pos, sp, *lastappear;
+	double tmpdist;
+
+	for( i=0; i<njob; i++ )
+	{
+		treept[i].rep0 = i;
+		treept[i].rep1 = -1;
+	}
+	n = njob;
+	tmpdist = mindists[1];
+	treept[0].parent = treept+n;
+	treept[1].parent = treept+n;
+	treept[n].child0 = treept+0;
+	treept[n].child1 = treept+1;
+	treept[n].height = tmpdist * 0.5;
+	treept[n].len0 = tmpdist * 0.5;
+	treept[n].len1 = tmpdist * 0.5;
+	treept[n].parent = NULL;
+	treept[n].rep0 = 0;
+	treept[n].rep1 = 1;
+	root = treept+n;
+	for( i=2; i<njob; i++ )
+	{
+		double mindist = mindists[i];
+		n++;
+		for( b=treept+neighbors[i], p=b->parent; p!=NULL; b=p, p=p->parent )
+			if( p->height > mindist * 0.5 ) break;
+
+		if( p == NULL )
+		{
+			treept[n].parent = NULL;
+			root = treept+n;
+		}
+		else if( p->child0 == b )
+		{
+			p->child0 = treept+n;
+			p->len0 = p->height-mindist*0.5;
+			treept[n].parent = p;
+		}
+		else
+		{
+			p->child1 = treept+n;
+			p->len1 = p->height-mindist*0.5;
+			treept[n].parent = p;
+		}
+		treept[i].parent = treept+n;
+		b->parent = treept+n;
+		treept[n].child0 = b;
+		treept[n].child1 = treept+i;
+		treept[n].height = mindist * 0.5;
+		treept[n].rep0 = b->rep0;
+		treept[n].rep1 = treept[i].rep0;
+		treept[n].len0 = mindist*0.5-b->height;
+		treept[n].len1 = mindist*0.5;
+	}
+
+	/* reformat_younger0_rec as a post-order walk (child0, child1, node);
+	 * iterative, the tree can be a chain of njob nodes */
+	lastappear = xcalloc( njob, sizeof( int ) );
+	for( i=0; i<njob; i++ ) lastappear[i] = -1;
+	stack = xcalloc( (size_t)njob*2, sizeof( ctnode * ) );
+	pos = 0;
+	sp = 0;
+	{
+		ctnode *cur = root, *last = NULL;
+		while( cur || sp )
+		{
+			if( cur && cur->rep1 != -1 )
+			{
+				stack[sp++] = cur;
+				cur = cur->child0;
+				continue;
+			}
+			cur = NULL;   /* leaf (or empty): nothing to emit */
+			p = stack[sp-1];
+			if( p->child1 && p->child1->rep1 != -1 && last != p->child1 )
+			{
+				cur = p->child1;
+				continue;
+			}
+			sp--;
+			{
+				guide_step *st = steps + pos;
+				int r0 = p->rep0, r1 = p->rep1;
+				if( r0 < r1 )
+				{
+					st->member[0] = r0; st->member[1] = r1;
+					st->len[0] = p->len0; st->len[1] = p->len1;
+				}
+				else
+				{
+					st->member[0] = r1; st->member[1] = r0;
+					st->len[0] = p->len1; st->len[1] = p->len0;
+				}
+				st->child[0] = lastappear[st->member[0]];
+				st->child[1] = lastappear[st->member[1]];
+				lastappear[r0] = pos;
+				lastappear[r1] = pos;
+				st->distfromtip = p->height;
+				pos++;
+			}
+			last = p;
+		}
+	}
+	free( stack );
+	free( lastappear );
+	free( treept );
 }

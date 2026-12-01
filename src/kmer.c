@@ -130,12 +130,17 @@ static void kmer_row( void *ctx, int tid, int i )
 	for( p=r->pointt[i]; *p != END_OF_VEC; p++ ) table[*p] = 0;
 }
 
-double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nunknown, int nthreads )
-{
-	int i, j, maxl, tsize, *nogaplen, **pointt, *grpseq;
-	int nlenmax = 0;
+/* Point tables and ungapped lengths of all sequences (shared set-up of
+ * both distance calculations). */
+typedef struct {
+	int tsize, maxl, nseq_;
 	double lenfaca, lenfacb, lenfacc, lenfacd;
-	double **mtx;
+	int *nogaplen, **pointt;
+} kmer_prep;
+
+static void prep_tables( const scoring *sc, int nseq, char **seq, int *nunknown, kmer_prep *k )
+{
+	int i, nlenmax = 0, *grpseq;
 	char *tmpseq;
 
 	for( i=0; i<nseq; i++ )
@@ -145,56 +150,93 @@ double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nun
 	}
 	if( sc->seqtype == 'd' )
 	{
-		tsize = 4*4*4*4*4*4;
-		lenfaca = D6LENFACA; lenfacb = D6LENFACB; lenfacc = D6LENFACC; lenfacd = D6LENFACD;
+		k->tsize = 4*4*4*4*4*4;
+		k->lenfaca = D6LENFACA; k->lenfacb = D6LENFACB; k->lenfacc = D6LENFACC; k->lenfacd = D6LENFACD;
 	}
 	else
 	{
-		tsize = 6*6*6*6*6*6;
-		lenfaca = PLENFACA; lenfacb = PLENFACB; lenfacc = PLENFACC; lenfacd = PLENFACD;
+		k->tsize = 6*6*6*6*6*6;
+		k->lenfaca = PLENFACA; k->lenfacb = PLENFACB; k->lenfacc = PLENFACC; k->lenfacd = PLENFACD;
 	}
-
 	tmpseq = xcalloc( nlenmax + 1, 1 );
 	grpseq = xcalloc( nlenmax + 1, sizeof( int ) );
-	nogaplen = xcalloc( nseq, sizeof( int ) );
-	pointt = xcalloc( nseq, sizeof( int * ) );
+	k->nogaplen = xcalloc( nseq, sizeof( int ) );
+	k->pointt = xcalloc( nseq, sizeof( int * ) );
 	*nunknown = 0;
-	maxl = 0;
+	k->maxl = 0;
 	for( i=0; i<nseq; i++ )
 	{
 		const char *s;
 		char *t = tmpseq;
 		for( s=seq[i]; *s; s++ ) if( *s != '-' ) *t++ = *s;
 		*t = 0;
-		nogaplen[i] = (int)( t - tmpseq );
-		if( nogaplen[i] > maxl ) maxl = nogaplen[i];
-		pointt[i] = xcalloc( nlenmax + 1, sizeof( int ) );
+		k->nogaplen[i] = (int)( t - tmpseq );
+		if( k->nogaplen[i] > k->maxl ) k->maxl = k->nogaplen[i];
+		k->pointt[i] = xcalloc( k->nogaplen[i] + 1 > 1 ? (size_t)k->nogaplen[i] + 1 : 2, sizeof( int ) );
 		seq_grp( sc, grpseq, tmpseq, nunknown );
-		makepointtable( pointt[i], grpseq, sc->seqtype == 'd' ? 4 : 6 );
+		makepointtable( k->pointt[i], grpseq, sc->seqtype == 'd' ? 4 : 6 );
 	}
+	free( grpseq );
+	free( tmpseq );
+}
 
-	mtx = halfmtx_alloc( nseq );
+static void prep_free( int nseq, kmer_prep *k )
+{
+	int i;
+	for( i=0; i<nseq; i++ ) free( k->pointt[i] );
+	free( k->pointt );
+	free( k->nogaplen );
+}
+
+/* per-thread scratch for common_tuples */
+typedef struct {
+	int nthreads;
+	int **memo, **ct, **table;
+} kmer_scratch;
+
+static void scratch_alloc( kmer_scratch *w, int nthreads, int tsize, int maxl )
+{
+	int t;
+	w->nthreads = nthreads;
+	w->memo = xcalloc( nthreads, sizeof( int * ) );
+	w->ct = xcalloc( nthreads, sizeof( int * ) );
+	w->table = xcalloc( nthreads, sizeof( int * ) );
+	for( t=0; t<nthreads; t++ )
 	{
-		kmer_rows r;
-		int t;
-		r.nseq = nseq;
-		r.tsize = tsize;
-		r.pointt = pointt;
-		r.mtx = mtx;
-		r.nthreads = par_nthreads( nthreads );
-		r.memo = xcalloc( r.nthreads, sizeof( int * ) );
-		r.ct = xcalloc( r.nthreads, sizeof( int * ) );
-		r.table = xcalloc( r.nthreads, sizeof( int * ) );
-		for( t=0; t<r.nthreads; t++ )
-		{
-			r.memo[t] = xcalloc( tsize, sizeof( int ) );
-			r.ct[t] = xcalloc( ( maxl < tsize ? maxl : tsize ) + 1, sizeof( int ) );
-			r.table[t] = xcalloc( tsize, sizeof( int ) );
-		}
-		par_for( r.nthreads, nseq, kmer_row, &r );
-		for( t=0; t<r.nthreads; t++ ) { free( r.memo[t] ); free( r.ct[t] ); free( r.table[t] ); }
-		free( r.memo ); free( r.ct ); free( r.table );
+		w->memo[t] = xcalloc( tsize, sizeof( int ) );
+		w->ct[t] = xcalloc( ( maxl < tsize ? maxl : tsize ) + 1, sizeof( int ) );
+		w->table[t] = xcalloc( tsize, sizeof( int ) );
 	}
+}
+
+static void scratch_free( kmer_scratch *w )
+{
+	int t;
+	for( t=0; t<w->nthreads; t++ ) { free( w->memo[t] ); free( w->ct[t] ); free( w->table[t] ); }
+	free( w->memo ); free( w->ct ); free( w->table );
+}
+
+double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nunknown, int nthreads )
+{
+	int i, j;
+	double **mtx;
+	kmer_prep k;
+	kmer_scratch w;
+	kmer_rows r;
+
+	prep_tables( sc, nseq, seq, nunknown, &k );
+	mtx = halfmtx_alloc( nseq );
+	scratch_alloc( &w, par_nthreads( nthreads ), k.tsize, k.maxl );
+	r.nseq = nseq;
+	r.tsize = k.tsize;
+	r.pointt = k.pointt;
+	r.mtx = mtx;
+	r.nthreads = w.nthreads;
+	r.memo = w.memo;
+	r.ct = w.ct;
+	r.table = w.table;
+	par_for( r.nthreads, nseq, kmer_row, &r );
+	scratch_free( &w );
 	fprintf( stderr, "\ndone.\n\n" );
 
 	for( i=0; i<nseq-1; i++ )
@@ -202,17 +244,17 @@ double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nun
 		for( j=i+1; j<nseq; j++ )
 		{
 			double longer, shorter, lenfac, bunbo;
-			if( nogaplen[i] > nogaplen[j] )
+			if( k.nogaplen[i] > k.nogaplen[j] )
 			{
-				longer = (double)nogaplen[i];
-				shorter = (double)nogaplen[j];
+				longer = (double)k.nogaplen[i];
+				shorter = (double)k.nogaplen[j];
 			}
 			else
 			{
-				longer = (double)nogaplen[j];
-				shorter = (double)nogaplen[i];
+				longer = (double)k.nogaplen[j];
+				shorter = (double)k.nogaplen[i];
 			}
-			lenfac = 1.0 / ( shorter / longer * lenfacd + lenfacb / ( longer + lenfacc ) + lenfaca );
+			lenfac = 1.0 / ( shorter / longer * k.lenfacd + k.lenfacb / ( longer + k.lenfacc ) + k.lenfaca );
 			bunbo = mtx[i][0] < mtx[j][0] ? mtx[i][0] : mtx[j][0];
 			if( bunbo == 0.0 )
 				mtx[i][j-i] = 2.0;
@@ -220,11 +262,103 @@ double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nun
 				mtx[i][j-i] = ( 1.0 - mtx[i][j-i] / bunbo ) * lenfac * 2.0;
 		}
 	}
-
-	for( i=0; i<nseq; i++ ) free( pointt[i] );
-	free( pointt );
-	free( nogaplen );
-	free( grpseq );
-	free( tmpseq );
+	prep_free( nseq, &k );
 	return mtx;
+}
+
+/* ---- nearest earlier sequence (disttbfast's compact tree, step 1) ------ */
+
+double kmer_preferenceval( int ori, int pos, int max )
+{
+	pos -= ori;
+	if( pos < 0 ) pos += max;
+	return 0.00000000000001 * pos;
+}
+
+typedef struct {
+	kmer_prep *k;
+	kmer_scratch *w;
+	const int *selfscore;
+	double *mindist;
+	int *nearest;
+} nearest_ctx;
+
+/* Row i of compactdisthalfmtxthread: j from i-1 down to 0, distcompact()
+ * plus the tie-breaking preference, strictly smaller wins. */
+static void nearest_row( void *vctx, int tid, int i )
+{
+	nearest_ctx *c = vctx;
+	kmer_prep *k = c->k;
+	int j, *table = c->w->table[tid], nearest = -1, nogaplen_i = k->nogaplen[i];
+	double mindist = 999.9;
+	const int *p;
+
+	for( p=k->pointt[i]; *p != END_OF_VEC; p++ ) table[*p]++;
+	for( j=i-1; j>-1; j-- )
+	{
+		double longer, shorter, lenfac, tmpdist, tmpdistx;
+		if( nogaplen_i > k->nogaplen[j] )
+		{
+			longer = (double)nogaplen_i;
+			shorter = (double)k->nogaplen[j];
+		}
+		else
+		{
+			longer = (double)k->nogaplen[j];
+			shorter = (double)nogaplen_i;
+		}
+		lenfac = 1.0 / ( shorter / longer * k->lenfacd + k->lenfacb / ( longer + k->lenfacc ) + k->lenfaca );
+		if( c->selfscore[i] == 0 || c->selfscore[j] == 0 )
+			tmpdist = 2.0;
+		else
+		{
+			int ss = c->selfscore[i] < c->selfscore[j] ? c->selfscore[i] : c->selfscore[j];
+			tmpdist = ( 1.0 - (double)common_tuples( table, k->pointt[j], c->w->memo[tid], c->w->ct[tid] ) / ss ) * lenfac * 2.0;
+		}
+		tmpdistx = tmpdist + kmer_preferenceval( i, j, k->nseq_ );
+		if( tmpdistx < mindist )
+		{
+			mindist = tmpdistx;
+			nearest = j;
+		}
+	}
+	for( p=k->pointt[i]; *p != END_OF_VEC; p++ ) table[*p] = 0;
+	c->mindist[i] = mindist;
+	c->nearest[i] = nearest;
+}
+
+static void selfscore_row( void *vctx, int tid, int i )
+{
+	nearest_ctx *c = vctx;
+	int *table = c->w->table[tid];
+	const int *p;
+	if( *c->k->pointt[i] == -1 ) { ((int *)c->selfscore)[i] = 0; return; }
+	for( p=c->k->pointt[i]; *p != END_OF_VEC; p++ ) table[*p]++;
+	((int *)c->selfscore)[i] = common_tuples( table, c->k->pointt[i], c->w->memo[tid], c->w->ct[tid] );
+	for( p=c->k->pointt[i]; *p != END_OF_VEC; p++ ) table[*p] = 0;
+}
+
+void kmer_nearest( const scoring *sc, int nseq, char **seq, double *mindist, int *nearest,
+                   int *nunknown, int nthreads )
+{
+	int i;
+	kmer_prep k;
+	kmer_scratch w;
+	nearest_ctx c;
+
+	prep_tables( sc, nseq, seq, nunknown, &k );
+	k.nseq_ = nseq;
+	scratch_alloc( &w, par_nthreads( nthreads ), k.tsize, k.maxl );
+	c.k = &k;
+	c.w = &w;
+	c.selfscore = xcalloc( nseq, sizeof( int ) );
+	c.mindist = mindist;
+	c.nearest = nearest;
+	par_for( w.nthreads, nseq, selfscore_row, &c );
+	par_for( w.nthreads, nseq, nearest_row, &c );
+	/* as upstream: the preference is taken off again (not exact in FP) */
+	for( i=0; i<nseq; i++ ) mindist[i] -= kmer_preferenceval( i, nearest[i], nseq );
+	free( (int *)c.selfscore );
+	scratch_free( &w );
+	prep_free( nseq, &k );
 }

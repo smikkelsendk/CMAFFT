@@ -131,6 +131,8 @@ typedef struct {
 	int fft, forcefft;
 	int tuplesize;
 	int auto_;
+	int memsavetree;        /* --large / --memsavetree, or --auto on >= 20000
+	                           sequences: disttbfast -U with "very compact" */
 	int anysymbol;
 	int adjustdirection;   /* 1: --adjustdirection, 2: ...accurately */
 	int nadd;
@@ -187,6 +189,7 @@ static void usage( void )
 		"  --nofft / --fft   disable / force FFT anchoring\n"
 		"  --6merpair        k-mer distances (default)\n"
 		"  --parttree | --dpparttree [--partsize N] [--groupsize N]\n"
+		"  --large | --memsavetree  nearest-neighbour guide tree (FFT-NS-1/2)\n"
 		"Scoring:\n"
 		"  --op X --ep X --exp X --opdist X\n"
 		"  --bl N | --jtt N | --tm N | --kimura N\n"
@@ -374,6 +377,7 @@ static void parse_options( options *o, int argc, char **argv )
 			free( o->gexp ); o->gexp = awknum( -1.0 * atof( NEXTARG ) );
 		}
 		else if( !strcmp( a, "--parttree" ) ) { o->distance = "parttree"; o->partdist = 'k'; }
+		else if( !strcmp( a, "--large" ) || !strcmp( a, "--memsavetree" ) ) o->memsavetree = 1;
 		else if( !strcmp( a, "--dpparttree" ) ) { o->distance = "parttree"; o->partdist = 'l'; }
 		else if( !strcmp( a, "--fastaparttree" ) ) unsupported( a );
 		else if( !strcmp( a, "--groupsize" ) )
@@ -454,8 +458,15 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 		if( nlen < 3000 && n < 100 ) { o->distance = "local"; o->iterate = 1000; o->cycle = 1; }
 		else if( nlen < 1000 && n < 200 ) { o->distance = "local"; o->iterate = 2; o->cycle = 1; }
 		else if( nlen < 10000 && n < 500 ) { o->distance = "ktuples"; o->iterate = 2; o->cycle = 2; }
-		else if( n < 20000 ) { o->distance = "ktuples"; o->iterate = 0; o->cycle = 2; }
-		else unsupported( "--auto with >= 20000 sequences (memsavetree / parttree)" );
+		else if( n < 20000 ) { o->distance = "ktuples"; o->iterate = 0; o->cycle = 2; o->memsavetree = 0; }
+		else if( n < 200000 )
+		{
+			o->distance = "ktuples";
+			o->iterate = 0;
+			o->cycle = n < 100000 ? 2 : 1;
+			if( o->fragment == 0 ) o->memsavetree = 1;   /* and no --merge */
+		}
+		else unsupported( "--auto with >= 200000 sequences (parttree)" );
 
 		if( o->fragment != 0 )
 		{
@@ -544,6 +555,19 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 	}
 	else if( o->keeplength )
 		die( "\nThe --keeplength and --mapout options are supported\nonly with --add, --addfragments or --addlong.\n" );
+
+	if( o->memsavetree )   /* treeext="memsavetree" */
+	{
+		if( strcmp( o->distance, "ktuples" ) )
+			unsupported( "--large/--memsavetree with --localpair/--globalpair/--genafpair/--parttree" );
+		if( o->iterate > 0 )
+			die( "Iterative refinment is not supported for --large or --memsavetree\n" );
+		if( o->fragment != 0 )
+			die( "--addfragments, --addfull or --addlong is not yet supported for --large or --memsavetree\n"
+			     "Use --add newsequences --memsavetree\n"
+			     "Or, --addfragments (long, full) newsequences, without --memsavetree\n" );
+		if( o->nadd > 0 ) unsupported( "--add with --large/--memsavetree" );
+	}
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1320,7 +1344,11 @@ int main( int argc, char **argv )
 		const char *prefix = !strcmp( o.distance, "global" ) ? "G-" : !strcmp( o.distance, "local" ) ? "L-"
 		                   : !strcmp( o.distance, "multi" ) ? "Multi-"
 		                   : !strcmp( o.distance, "localgenaf" ) ? "E-" : o.fft ? "FFT-" : "NW-";
+		/* "large-" between the pair prefix and "I" (memsavetree=1) */
+		char pre[32];
 		const char *ins = strcmp( o.distance, "ktuples" ) && atof( o.weighti ) > 0.0 ? "I" : "";
+		snprintf( pre, sizeof pre, "%s%s", prefix, o.memsavetree ? "large-" : "" );
+		prefix = pre;
 		if( o.iterate > 0 )
 			snprintf( buf, sizeof buf, "%s%sNS-i", prefix, ins );
 		else if( !strcmp( o.distance, "parttree" ) )
@@ -1425,6 +1453,7 @@ int main( int argc, char **argv )
 		char seqtype = 0;
 
 		stage_args_to_opts( &av, &so, &po, &seqtype );
+		po.compact = o.memsavetree;   /* -U with _guidetree "very compact" */
 		if( so.nblosum < 0 ) unsupported( "--aamatrix" );
 		memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );

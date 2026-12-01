@@ -76,8 +76,12 @@ OPTION_SETS["m5"] = OPTION_SETS["m1"] + [
     ["--groupsize", "2"], ["--groupsize", "3"], ["--groupsize", "10"], ["--groupsize", "1"],
     ["--anysymbol"], ["--adjustdirection"], ["--maxiterate", "1"], ["--retree", "0"],
     ["--inputorder"], ["--reorder"]]
+# M8: the compact ("very compact") guide tree of --large / --memsavetree
+OPTION_SETS["m8large"] = OPTION_SETS["m1"] + [
+    ["--anysymbol"], ["--adjustdirection"], ["--maxiterate", "2"], ["--inputorder"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m8large": [["--large"], ["--memsavetree"]],
     "m5": [["--parttree"], ["--parttree"], ["--dpparttree"]],
     "m4dir": [["--adjustdirection"], ["--adjustdirectionaccurately"]],
     "m4any": [["--anysymbol"], ["--preservecase"]],
@@ -116,11 +120,11 @@ def make_input(rng, optset="m1"):
     nuc = rng.random() < (0.85 if optset == "m4dir" else 0.4)
     alpha = NT if nuc else AA
     nseq = rng.choice([2, 3, 4, 5, 8, 13, 20, 40, 75])
-    if optset == "m5":
+    if optset in ("m5", "m8large"):
         nseq = rng.choice([2, 3, 5, 8, 20, 40, 75, 120, 250])
     length = rng.choice([5, 12, 40, 100, 300, 800] + ([2500] if nseq < 10 else []))
     seqs = evolve(rng, alpha, nseq, length, rng.uniform(0.02, 0.5), rng.uniform(0.0, 0.06))
-    if optset == "m5" and rng.random() < 0.3:  # identical sequences
+    if optset in ("m5", "m8large") and rng.random() < 0.3:  # identical sequences
         for _ in range(rng.randint(1, nseq)):
             seqs[rng.randrange(nseq)] = seqs[rng.randrange(nseq)]
     out = []

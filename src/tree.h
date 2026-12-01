@@ -18,6 +18,11 @@ typedef struct {
  * (sueff 0 = single linkage, 1 = average of the two).  steps has n-1 entries. */
 void guide_tree_cluster( int n, double **dist, double sueff, guide_step *steps );
 
+/* Guide tree from nearest earlier neighbours (compacttreegivendist +
+ * reformattree with YOUNGER0TREE in MAFFT): leaf i (i >= 2) joins the
+ * subtree around nearest[i] at height mindist[i]/2.  O(n) memory. */
+void guide_tree_compact( int n, const double *mindist, const int *nearest, guide_step *steps );
+
 /* Leaves in tree order (left subtree first), as written to MAFFT's 'order'. */
 void guide_tree_leaf_order( int n, const guide_step *steps, int *order );
 

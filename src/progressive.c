@@ -43,6 +43,7 @@ void progressive_opts_default( progressive_opts *o )
 	o->keeplength = 0;
 	o->nthreads = 0;
 	o->nthreadstb = 0;
+	o->compact = 0;
 }
 
 static void strip_gaps( char *out, const char *in )
@@ -96,6 +97,60 @@ static void msa_distances( const scoring *sc, int nseq, char **aln, const int *s
 	c.selfscore = selfscore;
 	c.mtx = mtx;
 	par_for( par_nthreads( nthreads ), nseq-1, msa_distance_row, &c );
+}
+
+/* nearest earlier sequence from the alignment (msacompactdisthalfmtxthread
+ * with distcompact_msa: no clamp of negative distances, as upstream) */
+typedef struct {
+	const scoring *sc;
+	int nseq;
+	char **aln;
+	const int *selfscore;
+	double *mindist;
+	int *nearest;
+} msanear_ctx;
+
+static void msa_nearest_row( void *vctx, int tid, int i )
+{
+	msanear_ctx *c = vctx;
+	int j, nearest = -1;
+	double mindist = 999.9;
+	(void)tid;
+	for( j=i-1; j>-1; j-- )
+	{
+		int bunbo = c->selfscore[i] < c->selfscore[j] ? c->selfscore[i] : c->selfscore[j];
+		double d, dx;
+		if( bunbo == 0 )
+			d = 2.0;
+		else
+		{
+			d = ( 1.0 - sp_pairscore( c->sc, c->aln[i], c->aln[j], c->sc->penalty_dist ) / bunbo ) * 2.0;
+			if( d > 10 ) d = 10.0;
+		}
+		dx = d + kmer_preferenceval( i, j, c->nseq );
+		if( dx < mindist )
+		{
+			mindist = dx;
+			nearest = j;
+		}
+	}
+	c->mindist[i] = mindist;
+	c->nearest[i] = nearest;
+}
+
+static void msa_nearest( const scoring *sc, int nseq, char **aln, const int *selfscore,
+                         double *mindist, int *nearest, int nthreads )
+{
+	msanear_ctx c;
+	int i;
+	c.sc = sc;
+	c.nseq = nseq;
+	c.aln = aln;
+	c.selfscore = selfscore;
+	c.mindist = mindist;
+	c.nearest = nearest;
+	par_for( par_nthreads( nthreads ), nseq, msa_nearest_row, &c );
+	for( i=0; i<nseq; i++ ) mindist[i] -= kmer_preferenceval( i, nearest[i], nseq );
 }
 
 /* ---- merging along the tree (treebase) --------------------------------- */
@@ -457,7 +512,8 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 {
 	int i, iguidetree, maxlen = 0, alloclen, nunknown, nadd = o->nadd, norg = nseq - o->nadd;
 	int *nlen, *order, *selfscore = NULL;
-	double **mtx, *eff;
+	double **mtx = NULL, *eff, *mindist = NULL;
+	int *nearest = NULL;
 	char **bseq = NULL, *mergeoralign = NULL, *originalgaps = NULL;
 	guide_step *steps;
 
@@ -490,7 +546,14 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 	for( i=0; i<nseq; i++ ) nlen[i] = (int)strlen( seq[i] );
 
 	fprintf( stderr, "\n\nMaking a distance matrix ..\n" );
-	mtx = kmer_distance_matrix( sc, nseq, seq, &nunknown, o->nthreads );
+	if( o->compact )
+	{
+		mindist = xcalloc( nseq, sizeof( double ) );
+		nearest = xcalloc( nseq, sizeof( int ) );
+		kmer_nearest( sc, nseq, seq, mindist, nearest, &nunknown, o->nthreads );
+	}
+	else
+		mtx = kmer_distance_matrix( sc, nseq, seq, &nunknown, o->nthreads );
 	if( nunknown ) fprintf( stderr, "\nThere are %d ambiguous characters.\n", nunknown );
 
 	if( nadd )
@@ -503,7 +566,9 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 				fprintf( stderr, "# The original %d sequences must be aligned\n", norg );
 				fprintf( stderr, "# alignmentlength = %d, but strlen(seq[%d])=%d\n", (int)strlen( seq[0] ), i, (int)strlen( seq[i] ) );
 				fprintf( stderr, "#################################################################################\n" );
-				halfmtx_free( mtx, nseq );
+				if( mtx ) halfmtx_free( mtx, nseq );
+				free( mindist );
+				free( nearest );
 				free( nlen );
 				return -1;
 			}
@@ -523,10 +588,18 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 	{
 		int calcpairdists = ( iguidetree != o->nguidetree - 1 );
 
-		fprintf( stderr, "Constructing a UPGMA tree (efffree=%d) ... ", !calcpairdists );
-		guide_tree_cluster( nseq, mtx, o->sueff, steps );
+		if( o->compact )
+		{
+			fprintf( stderr, "Constructing a tree ... " );
+			guide_tree_compact( nseq, mindist, nearest, steps );
+		}
+		else
+		{
+			fprintf( stderr, "Constructing a UPGMA tree (efffree=%d) ... ", !calcpairdists );
+			guide_tree_cluster( nseq, mtx, o->sueff, steps );
+			if( !calcpairdists ) { halfmtx_free( mtx, nseq ); mtx = NULL; }
+		}
 		fprintf( stderr, "\ndone.\n\n" );
-		if( !calcpairdists ) { halfmtx_free( mtx, nseq ); mtx = NULL; }
 
 		guide_tree_leaf_order( nseq, steps, order );
 		if( o->unweighted )
@@ -561,7 +634,10 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		if( calcpairdists )
 		{
 			fprintf( stderr, "Making a distance matrix from msa.. \n" );
-			msa_distances( sc, nseq, bseq, selfscore, mtx, o->nthreads );
+			if( o->compact )
+				msa_nearest( sc, nseq, bseq, selfscore, mindist, nearest, o->nthreads );
+			else
+				msa_distances( sc, nseq, bseq, selfscore, mtx, o->nthreads );
 			fprintf( stderr, "\ndone.\n\n" );
 			free( selfscore ); selfscore = NULL;
 			for( i=0; i<nseq; i++ ) free( bseq[i] );
@@ -594,6 +670,8 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		}
 	}
 
+	free( mindist );
+	free( nearest );
 	free( originalgaps );
 	free( mergeoralign );
 	free( steps );

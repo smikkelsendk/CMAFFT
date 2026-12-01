@@ -67,7 +67,7 @@ unit: $(UNIT)
 # only cmafft runs after the first time; cases over QUICKMAX residues are
 # skipped, the long tail of big refinement cases), one set threaded.  Narrow it to
 # the feature at hand, e.g.  make quick QUICKSETS=m4add QUICKK=add
-QUICKSETS ?= m1 m2 m3 m4add m4frag m4dir m4any m4auto m5
+QUICKSETS ?= m1 m2 m3 m4add m4frag m4dir m4any m4auto m5 m8large
 QUICKN ?= 30
 QUICKK ?= .
 QUICKMAX ?= 20000
@@ -84,8 +84,8 @@ check: $(BUILD)/cmafft
 	$(MAKE) --no-print-directory test
 	$(MAKE) --no-print-directory unit
 	python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM && python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM --options m2 && python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM --options m3
-	for s in m4add m4frag m4dir m4any m4auto m5; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s || exit 1; done
-	for s in m1 m2 m3 m4add m5; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s --thread 4 || exit 1; done
+	for s in m4add m4frag m4dir m4any m4auto m5 m8large; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s || exit 1; done
+	for s in m1 m2 m3 m4add m5 m8large; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s --thread 4 || exit 1; done
 
 # Real data (M7): BAliBASE 3 x all modes, byte identity with upstream at
 # cmafft --thread 0 and 4.  Needs `python3 -I tools/realbench.py fetch`

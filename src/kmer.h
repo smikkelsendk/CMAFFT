@@ -10,4 +10,15 @@
  * nthreads threads (parallel.h). */
 double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nunknown, int nthreads );
 
+/* Compact guide tree, step 1 (disttbfast with "very compact" / --large):
+ * for each sequence i the nearest earlier sequence nearest[i] < i by 6-mer
+ * distance and that distance mindist[i] (nearest[0] = -1).  Ties go to the
+ * larger j (kmer_preferenceval).  O(nseq) memory. */
+void kmer_nearest( const scoring *sc, int nseq, char **seq, double *mindist, int *nearest,
+                   int *nunknown, int nthreads );
+
+/* disttbfast's preferenceval(): a tiny tie-breaking offset, added to a
+ * distance while searching and subtracted again afterwards. */
+double kmer_preferenceval( int ori, int pos, int max );
+
 #endif

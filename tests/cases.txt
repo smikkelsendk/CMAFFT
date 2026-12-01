@@ -86,3 +86,8 @@ edge_messy            | $D/e_messy.fa
 edge_messy_anysymbol  | --anysymbol $D/e_messy.fa
 edge_dna_ambig        | $D/e_dna_ambig.fa
 edge_linsi_identical  | --localpair --maxiterate 1000 $D/e_identical.fa
+
+# --- M8: large-input guide tree (--large / --memsavetree; --auto >= 20000) --
+large_p_large         | --large $D/p_large.fa
+large_d_med           | --large $D/d_med.fa
+memsavetree_p_med     | --memsavetree --retree 1 $D/p_med.fa

@@ -1,0 +1,3 @@
+large_p_large	--large $D/p_large.fa
+large_d_med	--large $D/d_med.fa
+memsavetree_p_med	--memsavetree --retree 1 $D/p_med.fa
