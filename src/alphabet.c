@@ -110,8 +110,8 @@ int anysymbol_restore( seqset *aln, const seqset *orig, add_gappos **deletelist 
 			*a = *o++;
 		}
 		while( *o == '-' ) o++;
+		if( *o ) { free( kept ); return -1; }   /* o may point into kept */
 		free( kept );
-		if( *o ) return -1;
 
 		/* title: drop "_os_<i>_oe_"; the rest must start like the original */
 		e = oe + 4;

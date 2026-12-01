@@ -77,8 +77,15 @@ void add_restorecommongaps( int njob, int n0, char **seq, const int *ex1, const 
 
 	len = (int)strlen( seq[mem[0]] );
 	len1 = len+1;
-	tmpseq = xcalloc( alloclen, sizeof( char ) );
-	tmpgapmap = xcalloc( alloclen, sizeof( int ) );
+	/* upstream allocates alloclen; the result plus its terminator can be
+	 * one longer (a heap overflow there).  Same contents, enough room. */
+	{
+		int need = len1 + 1;
+		for( j=0; j<len1; j++ ) need += gapmap[j];
+		if( need < alloclen ) need = alloclen;
+		tmpseq = xcalloc( need, sizeof( char ) );
+		tmpgapmap = xcalloc( need, sizeof( int ) );
+	}
 
 	for( k=0; (i=mem[k])!=-1; k++ )
 	{
