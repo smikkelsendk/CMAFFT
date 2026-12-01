@@ -39,8 +39,9 @@ run_case() {
 	local D=$D priv=
 	rm -f "$OUTDIR/$name.tree"
 	case " $args " in
-	*" --treeout "*)
-		# the .tree file is written next to the input: use a private copy
+	*" --treeout "*|*" --mapout "*)
+		# the .tree (.map) file is written next to the input (added
+		# sequences): use a private copy; both are compared via $name.tree
 		priv=$OUTDIR/$name.data
 		rm -rf "$priv" && cp -r "$D" "$priv" && D=$priv ;;
 	esac
@@ -51,7 +52,7 @@ run_case() {
 	end=$(date +%s.%N)
 	echo "$end - $start" | bc >"$OUTDIR/$name.time"
 	if [ -n "$priv" ]; then
-		for t in "$priv"/*.tree; do
+		for t in "$priv"/*.tree "$priv"/*.map; do
 			[ -e "$t" ] && { echo "== $(basename "$t")"; cat "$t"; }
 		done >"$OUTDIR/$name.tree"
 		rm -rf "$priv"

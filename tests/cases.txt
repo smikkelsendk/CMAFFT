@@ -122,3 +122,7 @@ add_lins1_keeplen_p   | --add $D/add_new.fa --localpair --keeplength $D/add_base
 addfrag_linsi_p       | --addfragments $D/add_frags.fa --localpair --maxiterate 1000 $D/add_base.aln
 addfrag_6mer_p        | --addfragments $D/add_frags.fa --6merpair $D/add_base.aln
 addfrag_lins1_keeplen_p | --addfragments $D/add_frags.fa --localpair --keeplength $D/add_base.aln
+add_mapout_p          | --add $D/add_new.fa --mapout $D/add_base.aln
+add_linsi_mapout_p    | --add $D/add_new.fa --localpair --mapout $D/add_base.aln
+addfrag_mapout_p      | --addfragments $D/add_frags.fa --mapout $D/add_base.aln
+addfrag_6mer_mapout_p | --addfragments $D/add_frags.fa --6merpair --mapout $D/add_base.aln

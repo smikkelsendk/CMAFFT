@@ -146,6 +146,8 @@ typedef struct {
 	const char *addfile;    /* --add* */
 	int fragment;           /* 0 --add, 1 --addfragments, -1 --addfull, -2 --addlong */
 	int keeplength;         /* --keeplength (add2ndhalfarg -Y) */
+	int mapout;             /* --mapout / --mapoutfile (-Z -Y): write the deletion map */
+	const char *mapoutfile; /* --mapoutfile FILE; otherwise <addfile>.map */
 	int pairspecified;
 
 	/* scoring */
@@ -203,7 +205,7 @@ static void usage( void )
 		"  --amino | --nuc\n"
 		"Adding sequences:\n"
 		"  --add FILE | --addfragments FILE | --addlong FILE | --addfull FILE\n"
-		"  --keeplength\n"
+		"  --keeplength | --mapout | --mapoutfile FILE\n"
 		"Input:\n"
 		"  --anysymbol | --preservecase\n"
 		"  --adjustdirection | --adjustdirectionaccurately\n"
@@ -445,6 +447,8 @@ static void parse_options( options *o, int argc, char **argv )
 		else if( !strcmp( a, "--addfull" ) ) { o->addfile = NEXTARG; o->fragment = -1; }
 		else if( !strcmp( a, "--addlong" ) ) { o->addfile = NEXTARG; o->fragment = -2; }
 		else if( !strcmp( a, "--keeplength" ) ) o->keeplength = 1;
+		else if( !strcmp( a, "--mapout" ) ) o->mapout = o->keeplength = 1;
+		else if( !strcmp( a, "--mapoutfile" ) ) { o->mapoutfile = NEXTARG; o->mapout = o->keeplength = 1; }
 		else if( !strcmp( a, "--adjustdirection" ) ) o->adjustdirection = 1;
 		else if( !strcmp( a, "--adjustdirectionaccurately" ) ) o->adjustdirection = 2;
 		else
@@ -1160,6 +1164,57 @@ static void addsingle_args_to_opts( const argvec *av, scoring_opts *so, addsingl
 	if( ao->fastathreshold < 0.0001 ) ao->constraint = 0;
 }
 
+/* reconstructdeletemap (--mapout): for each added sequence, every residue
+ * of the sequence as the aligner read it (addbk: seq without gaps), its
+ * position, and its column in the result, or '-' if --keeplength deleted
+ * it.  names/seq/aln: all n sequences as the aligner read and wrote them
+ * (input order); deletelist: per added sequence.  Returns a malloc'd text. */
+static char *deletemap_text( int n, int nadd, char **names, char **seq, char **aln, add_gappos **deletelist )
+{
+	char *buf = NULL;
+	size_t size = 0;
+	FILE *fp = open_memstream( &buf, &size );
+	int i, j, p, len, gaplen;
+
+	if( !fp ) die( "cmafft: out of memory" );
+	for( i=0; i<nadd; i++ )
+	{
+		const char *s, *nameptr = names[n-nadd+i], *tmpptr;
+		const char *realn = aln[n-nadd+i];
+		char *addbk = xmalloc( strlen( seq[n-nadd+i] ) + 1 ), *gapped, *q;
+
+		for( s=seq[n-nadd+i], q=addbk; *s; s++ ) if( *s != '-' ) *q++ = *s;   /* gappick0 */
+		*q = 0;
+		len = (int)strlen( addbk );
+		gapped = xmalloc( len + 1 );
+		memset( gapped, 0, len + 1 );
+
+		if( ( tmpptr = strstr( nameptr, "_oe_" ) ) ) nameptr = tmpptr + 4;
+		fprintf( fp, ">%s\n", nameptr );
+		fprintf( fp, "# letter, position in the original sequence, position in the reference alignment\n" );
+		for( j=0; ( p = deletelist[i][j].pos ) != -1; j++ )
+		{
+			gaplen = deletelist[i][j].len;
+			while( gaplen-- ) gapped[p++] = '-';
+		}
+		for( j=0, p=0; j<len; j++ )
+		{
+			while( realn[p] == '-' ) p++;
+			if( gapped[j] == '-' )
+				fprintf( fp, "%c, %d, -\n", addbk[j], j+1 );
+			else
+			{
+				fprintf( fp, "%c, %d, %d\n", addbk[j], j+1, p+1 );
+				p++;
+			}
+		}
+		free( gapped );
+		free( addbk );
+	}
+	fclose( fp );
+	return buf;
+}
+
 /* --add*: the existing sequences must form an alignment (pairlocalalign()) */
 static int add_check_aligned( int nseq, int nadd, char **seq )
 {
@@ -1443,6 +1498,7 @@ int main( int argc, char **argv )
 	seqset aln, orig;
 	out_options oo;
 	add_gappos **deletelist = NULL;   /* _deletelist (--keeplength), for restoreu -Y */
+	char *deletemap = NULL;           /* _deletemap (--mapout) */
 	char *newick = NULL;              /* infile.tree (--treeout) */
 
 	parse_options( &o, argc, argv );
@@ -1533,8 +1589,10 @@ int main( int argc, char **argv )
 
 		memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
-		rc = run_addsingle( &o, &seqtype, in.n, in.seq, &alnseq, &order, o.anysymbol ? &deletelist : NULL );
+		rc = run_addsingle( &o, &seqtype, in.n, in.seq, &alnseq, &order, ( o.anysymbol || o.mapout ) ? &deletelist : NULL );
 		if( rc != 0 ) exit( 1 );
+		if( o.mapout && deletelist && alnseq )
+			deletemap = deletemap_text( in.n, o.nadd, in.name, in.seq, alnseq, deletelist );
 		if( o.noalign ) keep_input( in.n, &alnseq, &in.seq );   /* addsingle -T */
 		aln.n = in.n;
 		aln.name = in.name;
@@ -1556,8 +1614,10 @@ int main( int argc, char **argv )
 		memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
 		o.treenames = in.name;
-		rc = run_tbfast( &o, &seqtype, in.n, in.seq, &alnseq, &order, &hat2, &hat3, o.anysymbol ? &deletelist : NULL );
+		rc = run_tbfast( &o, &seqtype, in.n, in.seq, &alnseq, &order, &hat2, &hat3, ( o.anysymbol || o.mapout ) ? &deletelist : NULL );
 		if( rc != 0 ) exit( 1 );
+		if( o.mapout && deletelist && alnseq )
+			deletemap = deletemap_text( in.n, o.nadd, in.name, in.seq, alnseq, deletelist );
 		if( o.iterate > 0 )
 			iterative_refinement( &o, seqtype, in.n, &alnseq, &order, hat2, hat3 );   /* consumes hat2 */
 		else if( hat2 )
@@ -1628,8 +1688,10 @@ int main( int argc, char **argv )
 		so.aamtx = o.aamtx;
 		if( scoring_init( &sc, &so, in.n, in.seq ) ) exit( 1 );
 
-		rc = progressive_align( &po, &sc, in.n, in.seq, &alnseq, &order, o.anysymbol ? &deletelist : NULL );
+		rc = progressive_align( &po, &sc, in.n, in.seq, &alnseq, &order, ( o.anysymbol || o.mapout ) ? &deletelist : NULL );
 		if( rc != 0 ) exit( 1 );
+		if( o.mapout && deletelist && alnseq )
+			deletemap = deletemap_text( in.n, o.nadd, in.name, in.seq, alnseq, deletelist );
 
 		if( o.iterate > 0 )
 			iterative_refinement( &o, seqtype, in.n, &alnseq, &order, NULL, NULL );
@@ -1681,6 +1743,28 @@ output:
 		free( path );
 	}
 	free( newick );
+
+	/* [ -s _deletemap ] && cp _deletemap "$addfile.map" (or "$mapoutfile");
+	 * cp fails silently for a name starting with '-' */
+	if( deletemap && *deletemap )
+	{
+		const char *dest = o.mapoutfile;
+		char *path = NULL;
+		FILE *mf;
+		if( !dest )
+		{
+			path = xmalloc( strlen( o.addfile ) + 5 );
+			sprintf( path, "%s.map", o.addfile );
+			dest = path;
+		}
+		if( dest[0] != '-' && ( mf = fopen( dest, "w" ) ) )
+		{
+			fputs( deletemap, mf );
+			fclose( mf );
+		}
+		free( path );
+	}
+	free( deletemap );
 
 	seqset_free( &aln );
 	av_free( &av );

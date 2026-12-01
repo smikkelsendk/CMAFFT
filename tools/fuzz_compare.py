@@ -98,8 +98,13 @@ OPTION_SETS["m8addpair"] = OPTION_SETS["m3"] + [
     ["--keeplength"], ["--keeplength"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"]]
 OPTION_SETS["m8fragpair"] = OPTION_SETS["m3"] + [
     ["--keeplength"], ["--keeplength"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"]]
+# M8: --mapout (the <addfile>.map file is compared) with every way of adding
+OPTION_SETS["m8mapout"] = OPTION_SETS["m3"] + [
+    ["--localpair"], ["--localpair"], ["--globalpair"], ["--6merpair"], ["--anysymbol"],
+    ["--adjustdirection"], ["--reorder"], ["--maxiterate", "2"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m8mapout": [["--mapout"]],
     "m8addpair": [[p] + it for p in ["--localpair", "--globalpair", "--genafpair"]
                   for it in [[], ["--maxiterate", "1000"], ["--maxiterate", "2"]]],
     "m8fragpair": [["--localpair"], ["--localpair"], ["--6merpair"]],
@@ -215,18 +220,21 @@ def make_add_input(rng):
 
 
 def run(cmd):
-    """(status, stdout); a <input>.tree file (--treeout) is appended to
-    stdout and removed, so it is compared (and cached) too."""
-    tree = cmd[-1] + ".tree"
+    """(status, stdout); a <input>.tree file (--treeout) and an
+    <addfile>.map file (--mapout) are appended to stdout and removed, so
+    they are compared (and cached) too."""
+    extra = [(cmd[-1] + ".tree", b"\n==TREE==\n")]
+    extra += [(a + ".map", b"\n==MAP==\n") for a in cmd if a.endswith(".add.fa")]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         return "timeout", b""
     out = p.stdout
-    if os.path.exists(tree):
-        with open(tree, "rb") as f:
-            out += b"\n==TREE==\n" + f.read()
-        os.remove(tree)
+    for path, tag in extra:
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                out += tag + f.read()
+            os.remove(path)
     return p.returncode, out
 
 
@@ -259,12 +267,14 @@ def one(case):
     rng = random.Random(seed)
     extra = []
     addtext = ""
-    if optset in ("m4add", "m4frag", "m8addpair", "m8fragpair"):
+    if optset in ("m4add", "m4frag", "m8addpair", "m8fragpair", "m8mapout"):
         text, addtext = make_add_input(rng)
         addpath = os.path.join(OUT, f"{optset}_{seed}.add.fa")
         with open(addpath, "w") as f:
             f.write(addtext)
-        addopt = "--add" if optset in ("m4add", "m8addpair") else rng.choice(["--addfragments", "--addfull", "--addlong"])
+        addopt = ("--add" if optset in ("m4add", "m8addpair") else
+                  rng.choice(["--add", "--addfragments", "--addfull", "--addlong"]) if optset == "m8mapout" else
+                  rng.choice(["--addfragments", "--addfull", "--addlong"]))
         extra = [addopt, addpath]
     else:
         text = make_input(rng, optset)
