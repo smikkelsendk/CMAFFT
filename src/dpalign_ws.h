@@ -19,7 +19,7 @@ struct dp_workspace {
 	 * growth rule because profile reuse is disabled on every regrowth */
 	struct {
 		int orlgth1, orlgth2, nalpha;
-		double *w1, *w2, *match, *initverticalw, *lastverticalw, *m;
+		double *w1, *w2, *initverticalw, *lastverticalw, *m;
 		int *mp;
 		double *ogcp1, *ogcp1o, *ogcp2, *ogcp2o, *fgcp1, *fgcp1o, *fgcp2, *fgcp2o;
 		double **cpmx1, **cpmx2;

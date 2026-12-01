@@ -5,9 +5,6 @@
  *
  * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
  */
-#ifdef __SSE2__
-#include <emmintrin.h>
-#endif
 #include "dpalign.h"
 #include "dpalign_ws.h"
 
@@ -40,10 +37,35 @@ static void *xcalloc( size_t n, size_t sz )
  * first is greater (also for +-0 and NaN), exactly the ternary */
 static inline double sel_gt( double a, double b )
 {
-#ifdef __SSE2__
-	return _mm_cvtsd_f64( _mm_max_sd( _mm_set_sd( a ), _mm_set_sd( b ) ) );
+#if defined( __SSE2__ ) && defined( __GNUC__ )
+	__asm__( "maxsd %1, %0" : "+x" ( a ) : "x" ( b ) );   /* a = a > b ? a : b */
+	return a;
 #else
 	return a > b ? a : b;
+#endif
+}
+
+/* x > y ? a : b and x >= y ? a : b, without a branch (compilers turn the
+ * ternaries into branches when an operand comes from memory, and these
+ * conditions are random).  comisd sets CF and ZF for unordered operands,
+ * so a NaN selects b, as the C comparison does. */
+static inline int sel_gt_i( double x, double y, int a, int b )
+{
+#if defined( __x86_64__ ) && defined( __GNUC__ )
+	__asm__( "comisd %2, %1\n\tcmova %3, %0" : "+r" ( b ) : "x" ( x ), "x" ( y ), "r" ( a ) : "cc" );
+	return b;
+#else
+	return x > y ? a : b;
+#endif
+}
+
+static inline int sel_ge_i( double x, double y, int a, int b )
+{
+#if defined( __x86_64__ ) && defined( __GNUC__ )
+	__asm__( "comisd %2, %1\n\tcmovae %3, %0" : "+r" ( b ) : "x" ( x ), "x" ( y ), "r" ( a ) : "cc" );
+	return b;
+#else
+	return x >= y ? a : b;
 #endif
 }
 
@@ -86,7 +108,7 @@ static void free_rows( double **m, int n )
 
 static void free_profile( dp_workspace *ws )
 {
-	free( ws->pf.w1 ); free( ws->pf.w2 ); free( ws->pf.match );
+	free( ws->pf.w1 ); free( ws->pf.w2 );
 	free( ws->pf.initverticalw ); free( ws->pf.lastverticalw );
 	free( ws->pf.m ); free( ws->pf.mp );
 	free( ws->pf.ogcp1 ); free( ws->pf.ogcp1o ); free( ws->pf.ogcp2 ); free( ws->pf.ogcp2o );
@@ -402,14 +424,14 @@ double dp_align11( dp_workspace *ws, const scoring *sc, double dyn[26][26],
 			{
 				const double pv = prev[j-1];
 				double mj = mm[j];
-				int ij, mpj = mpp[j], k;
+				int ij, mpj = mpp[j];
 				g = mi_ + fpenalty;
-				k = -( g > pv );   ij = -( j - mpi_ ) & k;                   w = sel_gt( g, pv );
-				k = -( pv >= mi_ ); mpi_ = ( ( j-1 ) & k ) | ( mpi_ & ~k ); mi_ = sel_gt( mi_, pv );
+				ij = sel_gt_i( g, pv, -( j - mpi_ ), 0 );      w = sel_gt( g, pv );
+				mpi_ = sel_ge_i( pv, mi_, j-1, mpi_ );         mi_ = sel_gt( mi_, pv );
 				mi_ += fpenalty_ex_i;
 				g = mj + fpenalty;
-				k = -( g > w );    ij = ( ( i - mpj ) & k ) | ( ij & ~k );   w = sel_gt( g, w );
-				k = -( pv >= mj ); mpp[j] = ( ( i-1 ) & k ) | ( mpj & ~k ); mj = sel_gt( mj, pv );
+				ij = sel_gt_i( g, w, i - mpj, ij );            w = sel_gt( g, w );
+				mpp[j] = sel_ge_i( pv, mj, i-1, mpj );         mj = sel_gt( mj, pv );
 				mm[j] = j < lgth2 ? mj + fpenalty_ex : mj;
 				ijpi[j] = ij;
 				cur[j] += w;
@@ -1232,7 +1254,6 @@ static void grow_profile( dp_workspace *ws, int nalphabets, int lgth1, int lgth2
 	ws->pf.nalpha = nalphabets;
 	ws->pf.w1 = xcalloc( ll2+2, sizeof( double ) );
 	ws->pf.w2 = xcalloc( ll2+2, sizeof( double ) );
-	ws->pf.match = xcalloc( ll2+2, sizeof( double ) );
 	ws->pf.initverticalw = xcalloc( ll1+2, sizeof( double ) );
 	ws->pf.lastverticalw = xcalloc( ll1+2, sizeof( double ) );
 	ws->pf.m = xcalloc( ll2+2, sizeof( double ) );
@@ -1254,6 +1275,31 @@ static void grow_profile( dp_workspace *ws, int nalphabets, int lgth1, int lgth2
 	ws->pf.previousicyc = -1;
 	ws->pf.orlgth1 = ll1 - 100;
 	ws->pf.orlgth2 = ll2 - 100;
+}
+
+/* One cell (i, j) of A__align's row loop without warp, branch-free.
+ * pv = previous row at j-1; mi, mpi: the horizontal gap state, mj, mpj:
+ * the vertical one at column j (both returned with the extension added).
+ * Returns the gap part wm added to the cell; *ij is the traceback entry.
+ * The selects keep upstream's ties: "if( g > w ) w = g" is sel_gt( g, w )
+ * and "if( g >= y ) y = g" is sel_gt( y, g ) (the same for non-NaN, also
+ * for +-0). */
+static inline double dp_cell( int i, int j, double pv, double fg2, double og2, double gf2j, double gf2jm1,
+                              double fgcp1va, double ogcp1va, double gf1va, double gf1vapre, double ex,
+                              double *mi, int *mpi, double *mj, int *mpj, int *ij )
+{
+	double g, w;
+	int t;
+	g = *mi + fg2 * gf1va;
+	t = sel_gt_i( g, pv, -( j - *mpi ), 0 );       w = sel_gt( g, pv );
+	g = pv + og2 * gf1vapre;
+	*mpi = sel_ge_i( g, *mi, j-1, *mpi );          *mi = sel_gt( *mi, g ) + ex;
+	g = *mj + fgcp1va * gf2j;
+	t = sel_gt_i( g, w, i - *mpj, t );             w = sel_gt( g, w );
+	g = pv + ogcp1va * gf2jm1;
+	*mpj = sel_ge_i( g, *mj, i-1, *mpj );          *mj = sel_gt( *mj, g ) + ex;
+	*ij = t;
+	return w;
 }
 
 double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_args *a,
@@ -1584,35 +1630,20 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 
 		if( !trywarp )
 		{
-			/* the loop below without warp, indexed and with branch-free
-			 * selects (the same comparisons, so the same ties) */
+			/* the loop below without warp (dp_cell) */
 			const double *restrict prev = previousw;
 			double *restrict cur = currentw, *restrict mm = m;
 			int *restrict mpp = mp, *restrict ijpi = ijp[i];
 			const double *restrict gf2 = gapfreq2pt;
-			const double ex = fpenalty_ex;
 			double mi_ = mi, w = 0.0;
 			int mpi_ = mpi;
 			for( j=1; j<lastj; j++ )
 			{
-				const double pv = prev[j-1];
 				double mj = mm[j];
-				int ij, mpj = mpp[j], k;
-				/* k = -(condition): all ones or zero.  The double selects
-				 * keep upstream's ties: g > w ? g : w is sel_gt( g, w ),
-				 * g >= y ? g : y is sel_gt( y, g ) (the same for non-NaN,
-				 * also for +-0) */
-				g = mi_ + fgcp2[j-1] * gf1va;
-				k = -( g > pv );   ij = -( j - mpi_ ) & k;          w = sel_gt( g, pv );
-				g = pv + ogcp2[j] * gf1vapre;
-				k = -( g >= mi_ ); mpi_ = ( ( j-1 ) & k ) | ( mpi_ & ~k ); mi_ = sel_gt( mi_, g );
-				mi_ += ex;
-				g = mj + fgcp1va * gf2[j];
-				k = -( g > w );    ij = ( ( i - mpj ) & k ) | ( ij & ~k ); w = sel_gt( g, w );
-				g = pv + ogcp1va * gf2[j-1];
-				k = -( g >= mj );  mpp[j] = ( ( i-1 ) & k ) | ( mpj & ~k ); mj = sel_gt( mj, g );
-				mm[j] = mj + ex;
-				ijpi[j] = ij;
+				int mpj = mpp[j];
+				w = dp_cell( i, j, prev[j-1], fgcp2[j-1], ogcp2[j], gf2[j], gf2[j-1], fgcp1va, ogcp1va, gf1va, gf1vapre,
+				             fpenalty_ex, &mi_, &mpi_, &mj, &mpj, &ijpi[j] );
+				mm[j] = mj; mpp[j] = mpj;
 				cur[j] += w;
 			}
 			mi = mi_; mpi = mpi_; wm = w;
@@ -2028,15 +2059,15 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 			{
 				const double pv = prev[j-1];
 				double mj = mm[j];
-				int ij, mpj = mpp[j], k;
+				int ij, mpj = mpp[j];
 				g = mi_ + fgcp2[j-1] * gf1va;
-				k = -( g > pv );   ij = -( j - mpi_ ) & k;                 w = sel_gt( g, pv );
+				ij = sel_gt_i( g, pv, -( j - mpi_ ), 0 );      w = sel_gt( g, pv );
 				g = pv + ogcp2[j] * gf1vapre;   /* '>' here, as upstream (2018/Apr) */
-				k = -( g > mi_ );  mpi_ = ( ( j-1 ) & k ) | ( mpi_ & ~k ); mi_ = sel_gt( g, mi_ );
+				mpi_ = sel_gt_i( g, mi_, j-1, mpi_ );          mi_ = sel_gt( g, mi_ );
 				g = mj + fgcp1va * gf2[j];
-				k = -( g > w );    ij = ( ( i - mpj ) & k ) | ( ij & ~k );   w = sel_gt( g, w );
+				ij = sel_gt_i( g, w, i - mpj, ij );            w = sel_gt( g, w );
 				g = pv + ogcp1va * gf2[j-1];
-				k = -( g > mj );   mpp[j] = ( ( i-1 ) & k ) | ( mpj & ~k ); mm[j] = sel_gt( g, mj );
+				mpp[j] = sel_gt_i( g, mj, i-1, mpj );          mm[j] = sel_gt( g, mj );
 				ijpi[j] = ij;
 				cur[j] += w;
 			}
