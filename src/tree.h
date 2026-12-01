@@ -42,6 +42,8 @@ void guide_tree_weights( int n, guide_step *steps, double *weight );
 /* Members of every step: members[k] is a -1 terminated list (side 0 first,
  * then side 1).  Free with guide_tree_members_free(). */
 int **guide_tree_members( int n, const guide_step *steps );
+/* The list of one step from the lists of its children (mem[child]). */
+int *guide_step_members( const guide_step *st, int **mem );
 void guide_tree_members_free( int n, int **members );
 
 #endif

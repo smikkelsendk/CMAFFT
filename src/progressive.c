@@ -354,7 +354,24 @@ static int merge_step( void *vctx, int tid, int l )
 		add_eq2dash( t->mseq2, clus2 );
 		for( i=0; (m=mem1[i])>-1; i++ ) c->alreadyaligned[m] = 1;
 	}
+	if( c->parallel ) dp_workspace_trim( t->ws, (size_t)16 << 20 );   /* 16 MiB */
 	return 0;
+}
+
+/* merge_step with the member list of step l built from its children's
+ * lists, which are freed once the step has run (only the parent reads a
+ * list, and the parent runs after its children) */
+static int merge_node( void *vctx, int tid, int l )
+{
+	merge_ctx *c = vctx;
+	const guide_step *st = c->steps + l;
+	int r, s;
+	c->members[l] = guide_step_members( st, c->members );
+	r = merge_step( vctx, tid, l );
+	if( r == 0 )
+		for( s=0; s<2; s++ )
+			if( st->child[s] != -1 ) { free( c->members[st->child[s]] ); c->members[st->child[s]] = NULL; }
+	return r;
 }
 
 static void merge_along_tree( const progressive_opts *o, const scoring *sc, int nseq, int *nlen,
@@ -382,7 +399,10 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 	c.mergeoralign = mergeoralign;
 	c.fftlog = xcalloc( nseq, sizeof( int ) );
 	c.cpmxhist = xcalloc( nseq, sizeof( double ** ) );
-	c.members = guide_tree_members( nseq, steps );
+	/* member lists are built per step and freed once the parent has run
+	 * (merge_node): with deep trees, the lists of all steps would be
+	 * O(nseq * depth) */
+	c.members = xcalloc( nseq, sizeof( int * ) );
 	c.gaplen = xcalloc( *alloclen+10, sizeof( int ) );
 	c.gapmap = xcalloc( *alloclen+10, sizeof( int ) );
 	c.alreadyaligned = xcalloc( nseq, sizeof( int ) );
@@ -426,10 +446,11 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 			c.rowcap[i] = *alloclen + 10;
 		}
 		c.parallel = 1;
-		if( par_tree( nthreads, nsteps, child0, child1, merge_step, &c ) )
+		if( par_tree( nthreads, nsteps, child0, child1, merge_node, &c ) )
 		{
 			/* a group got very long: redo serially, as upstream */
 			c.parallel = 0;
+			for( l=0; l<nsteps; l++ ) { free( c.members[l] ); c.members[l] = NULL; }
 			for( i=0; i<nseq; i++ )
 			{
 				strcpy( aseq[i], save[i] );
@@ -452,7 +473,7 @@ static void merge_along_tree( const progressive_opts *o, const scoring *sc, int 
 		c.rowcap = NULL;
 	}
 	/* serial steps never fail */
-	if( !c.parallel && par_tree( 1, nsteps, child0, child1, merge_step, &c ) ) abort();
+	if( !c.parallel && par_tree( 1, nsteps, child0, child1, merge_node, &c ) ) abort();
 	free( child0 );
 	free( child1 );
 

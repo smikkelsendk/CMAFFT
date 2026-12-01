@@ -214,6 +214,7 @@ static int tb_step( void *vctx, int tid, int l )
 		add_eq2dash( t->mseq2, clus2 );
 		for( i=0; (m=mem1[i])>-1; i++ ) c->alreadyaligned[m] = 1;
 	}
+	if( c->parallel ) dp_workspace_trim( t->ws, (size_t)16 << 20 );   /* 16 MiB */
 	return 0;
 }
 

@@ -137,6 +137,11 @@ void dp_workspace_free( dp_workspace *ws )
 }
 
 /* traceback matrix of at least n1 x n2 */
+void dp_workspace_trim( dp_workspace *ws, size_t limit )
+{
+	if( ws->ijp && (size_t)ws->ijp1 * (size_t)ws->ijp2 * sizeof( int ) > limit ) free_ijp( ws );
+}
+
 static int **get_ijp( dp_workspace *ws, int n1, int n2 )
 {
 	int i;

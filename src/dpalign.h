@@ -10,12 +10,18 @@
 #ifndef CMAFFT_DPALIGN_H
 #define CMAFFT_DPALIGN_H
 
+#include <stddef.h>
 #include "scoring.h"
 
 typedef struct dp_workspace dp_workspace;
 
 dp_workspace *dp_workspace_new( void );
 void dp_workspace_free( dp_workspace *ws );
+/* Free the traceback matrix if it is larger than limit bytes (it only
+ * caches an allocation; its contents are not used across calls).  For
+ * per-thread workspaces in parallel trees, so that memory follows the
+ * steps that run rather than the largest step each thread has seen. */
+void dp_workspace_trim( dp_workspace *ws, size_t limit );
 
 /* Global alignment of two single sequences (MAFFT's G__align11).
  * seq1/seq2 are overwritten with the aligned strings; both buffers must hold

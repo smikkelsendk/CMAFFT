@@ -210,32 +210,35 @@ void guide_tree_leaf_order( int n, const guide_step *steps, int *order )
 	leaf_order( steps, n-2, order );
 }
 
+int *guide_step_members( const guide_step *st, int **mem )
+{
+	int s, len[2], *side[2], leaf[2][2], *r;
+	for( s=0; s<2; s++ )
+	{
+		if( st->child[s] == -1 )
+		{
+			leaf[s][0] = st->member[s];
+			leaf[s][1] = -1;
+			side[s] = leaf[s];
+			len[s] = 1;
+		}
+		else
+		{
+			side[s] = mem[st->child[s]];
+			for( len[s]=0; side[s][len[s]] != -1; len[s]++ ) ;
+		}
+	}
+	r = xcalloc( len[0] + len[1] + 1, sizeof( int ) );
+	memcpy( r, side[0], len[0] * sizeof( int ) );
+	memcpy( r + len[0], side[1], len[1] * sizeof( int ) );
+	r[len[0]+len[1]] = -1;
+	return r;
+}
+
 int **guide_tree_members( int n, const guide_step *steps )
 {
-	int k, s, **mem = xcalloc( n > 1 ? n-1 : 1, sizeof( int * ) );
-	for( k=0; k<n-1; k++ )
-	{
-		int len[2], *side[2], leaf[2][2];
-		for( s=0; s<2; s++ )
-		{
-			if( steps[k].child[s] == -1 )
-			{
-				leaf[s][0] = steps[k].member[s];
-				leaf[s][1] = -1;
-				side[s] = leaf[s];
-				len[s] = 1;
-			}
-			else
-			{
-				side[s] = mem[steps[k].child[s]];
-				for( len[s]=0; side[s][len[s]] != -1; len[s]++ ) ;
-			}
-		}
-		mem[k] = xcalloc( len[0] + len[1] + 1, sizeof( int ) );
-		memcpy( mem[k], side[0], len[0] * sizeof( int ) );
-		memcpy( mem[k] + len[0], side[1], len[1] * sizeof( int ) );
-		mem[k][len[0]+len[1]] = -1;
-	}
+	int k, **mem = xcalloc( n > 1 ? n-1 : 1, sizeof( int * ) );
+	for( k=0; k<n-1; k++ ) mem[k] = guide_step_members( steps + k, mem );
 	return mem;
 }
 
@@ -251,7 +254,6 @@ void guide_tree_weights( int nseq, guide_step *steps, double *node )
 {
 	int i, j, s;
 	double total, *rootnode, *eff;
-	int **mem;
 
 	rootnode = xcalloc( nseq, sizeof( double ) );
 	eff = xcalloc( nseq, sizeof( double ) );
@@ -271,20 +273,37 @@ void guide_tree_weights( int nseq, guide_step *steps, double *node )
 		eff[i] = 1.0;
 	}
 
-	mem = guide_tree_members( nseq, steps );
-	for( i=0; i<nseq-1; i++ )
+	/* Upstream walks the member list of every step (side 0, then side 1)
+	 * and updates rootnode[s] and eff[s] of each member s.  The updates
+	 * of one sequence do not involve any other, so the same operations
+	 * in the same order are: from the step where s joins as a leaf, up
+	 * the parents (parents have higher indices).  O(nseq) memory instead
+	 * of the member lists of all steps. */
+	if( nseq > 1 )
 	{
-		/* members of side 0 come first in mem[i], then side 1 */
-		int n0;
-		if( steps[i].child[0] == -1 ) n0 = 1;
-		else for( n0=0; mem[steps[i].child[0]][n0] != -1; n0++ ) ;
-		for( j=0; ( s = mem[i][j] ) > -1; j++ )
+		int *parent = xcalloc( nseq-1, sizeof( int ) ), *pside = xcalloc( nseq-1, sizeof( int ) );
+		int *leafstep = xcalloc( nseq, sizeof( int ) ), *leafside = xcalloc( nseq, sizeof( int ) );
+		for( i=0; i<nseq-1; i++ ) parent[i] = -1;
+		for( i=0; i<nseq; i++ ) leafstep[i] = -1;
+		for( i=0; i<nseq-1; i++ )
+			for( j=0; j<2; j++ )
+			{
+				if( steps[i].child[j] == -1 ) { leafstep[steps[i].member[j]] = i; leafside[steps[i].member[j]] = j; }
+				else { parent[steps[i].child[j]] = i; pside[steps[i].child[j]] = j; }
+			}
+		for( s=0; s<nseq; s++ )
 		{
-			rootnode[s] += (double)steps[i].len[j < n0 ? 0 : 1] * eff[s];
-			eff[s] *= 0.5;
+			int k = leafstep[s], side = leafside[s];
+			while( k != -1 )
+			{
+				rootnode[s] += (double)steps[k].len[side] * eff[s];
+				eff[s] *= 0.5;
+				side = pside[k];
+				k = parent[k];
+			}
 		}
+		free( parent ); free( pside ); free( leafstep ); free( leafside );
 	}
-	guide_tree_members_free( nseq, mem );
 
 	for( i=0; i<nseq; i++ ) rootnode[i] += GETA3;
 	total = 0.0;
