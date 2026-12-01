@@ -1,1 +1,3 @@
-ginsi_unalign_p	--globalpair --maxiterate 1000 --unalignlevel 0.8 $D/p_small.fa
+merge_single_duptable	--merge $D/merge_dup.tab $D/e_single.fa
+merge_dup_p	--merge $D/merge_dup.tab $D/merge_p.fa
+retree0_add_anysym_keeplen_p	--retree 0 --anysymbol --keeplength --add $D/add_new.fa $D/add_base.aln

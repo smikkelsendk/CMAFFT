@@ -1599,7 +1599,9 @@ int main( int argc, char **argv )
 	{
 		/* mergearg="-H $seedoffset"; "Impossible" with --add* */
 		if( o.nadd > 0 ) die( "Impossible" );
-		if( merge_table_read( o.mergetable, nseq, &o.merge ) ) exit( 1 );
+		/* the stages stop at "Only 1 sequence found" before reading the
+		 * table; setdirection (--adjustdirection) reads it regardless */
+		if( ( nseq >= 2 || o.adjustdirection ) && merge_table_read( o.mergetable, nseq, &o.merge ) ) exit( 1 );
 	}
 
 	memset( &orig, 0, sizeof orig );
@@ -1811,6 +1813,8 @@ output:
 	/* restoreu -a pre -i orig */
 	if( o.anysymbol )
 	{
+		/* restoreu -Y reads _deletelist, which -T (--retree 0) never writes */
+		if( o.keeplength && o.nadd > 0 && o.noalign ) die( "Cannot open _deletefile" );
 		if( anysymbol_restore( &aln, &orig, deletelist ) )
 			die( "ERROR!!\nalignment is inconsistent with the original sequences" );
 		seqset_free( &orig );

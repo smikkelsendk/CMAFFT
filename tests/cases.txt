@@ -145,3 +145,6 @@ ginsi_unalign1_rhodopsin | --globalpair --maxiterate 2 --unalignlevel 1.0 $D/rho
 allowshift_gins1_p    | --globalpair --allowshift $D/p_med.fa
 allowshift_ginsi_rhodopsin | --globalpair --allowshift --maxiterate 1000 $D/rhodopsin.fa
 shiftpenalty_ginsi_p  | --globalpair --shiftpenalty 5 --unalignlevel 0 --maxiterate 2 $D/p_small.fa
+merge_single_duptable | --merge $D/merge_dup.tab $D/e_single.fa
+merge_dup_p           | --merge $D/merge_dup.tab $D/merge_p.fa
+retree0_add_anysym_keeplen_p | --retree 0 --anysymbol --keeplength --add $D/add_new.fa $D/add_base.aln

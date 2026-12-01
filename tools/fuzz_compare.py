@@ -64,7 +64,7 @@ OPTION_SETS["m4auto"] = OPTION_SETS["m3"] + [["--anysymbol"], ["--adjustdirectio
 # --add: options combined with adding sequences to an existing alignment
 OPTION_SETS["m4add"] = OPTION_SETS["m1"] + [["--keeplength"], ["--keeplength"], ["--anysymbol"],
                                            ["--adjustdirection"], ["--retree", "1"],
-                                           ["--maxiterate", "2"], ["--maxiterate", "1000"]]
+                                           ["--maxiterate", "2"], ["--maxiterate", "1000"], ["--retree", "0"]]
 # --addfragments / --addfull / --addlong (multipair); --6merpair would select
 # the ktuple variant, which cmafft does not support yet
 OPTION_SETS["m4frag"] = [x for x in OPTION_SETS["m1"] if x != ["--6merpair"]] + [
