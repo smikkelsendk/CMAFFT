@@ -59,7 +59,27 @@ $(BUILD)/unit/diff_scoring: tests/unit/diff_scoring.c $(UPOBJ) $(BUILD)/obj/scor
 unit: $(UNIT)
 	@for t in $(UNIT); do $$t 2>/dev/null | tail -1; [ $${PIPESTATUS[0]} = 0 ] || exit 1; done
 
-# everything: regression cases, differential tests, 300 random cases
+# Two test levels (see docs/PLAN.md, "Testing levels").
+#
+# quick: the inner loop while implementing.  Regression cases matching
+# QUICKK (all by default), then QUICKN fuzz cases with fixed seeds for each
+# set in QUICKSETS (upstream's outputs are cached in build/fuzz_cache/, so
+# only cmafft runs after the first time; cases over QUICKMAX residues are
+# skipped, the long tail of big refinement cases), one set threaded.  Narrow it to
+# the feature at hand, e.g.  make quick QUICKSETS=m4add QUICKK=add
+QUICKSETS ?= m1 m2 m3 m4add m4frag m4dir m4any m4auto m5
+QUICKN ?= 30
+QUICKK ?= .
+QUICKMAX ?= 20000
+quick: $(BUILD)/cmafft
+	tests/run_tests.sh -k '$(QUICKK)' $(BUILD)/cmafft
+	for s in $(QUICKSETS); do python3 -I tools/fuzz_compare.py -n $(QUICKN) -s 1 --options $$s --max-size $(QUICKMAX) || exit 1; done
+	python3 -I tools/fuzz_compare.py -n $(QUICKN) -s 1 --options $(firstword $(QUICKSETS)) --thread 4 --max-size $(QUICKMAX)
+
+# gate: once per set of features / optimisations, before calling it done.
+gate: check realcheck
+
+# everything but real data: regression cases, differential tests, random cases
 check: $(BUILD)/cmafft
 	$(MAKE) --no-print-directory test
 	$(MAKE) --no-print-directory unit
@@ -67,7 +87,14 @@ check: $(BUILD)/cmafft
 	for s in m4add m4frag m4dir m4any m4auto m5; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s || exit 1; done
 	for s in m1 m2 m3 m4add m5; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s --thread 4 || exit 1; done
 
+# Real data (M7): BAliBASE 3 x all modes, byte identity with upstream at
+# cmafft --thread 0 and 4.  Needs `python3 -I tools/realbench.py fetch`
+# once; upstream outputs are cached in bench/out/ref/.
+REALJOBS ?= 16
+realcheck: $(BUILD)/cmafft
+	python3 -I tools/realbench.py run --suite balibase --threads 0,4 --no-time -j $(REALJOBS)
+
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/cmafft
 
-.PHONY: all test test-all unit check clean
+.PHONY: all test test-all unit quick gate check realcheck clean

@@ -6,3 +6,4 @@
 *.o
 /cmafft
 __pycache__/
+bench/

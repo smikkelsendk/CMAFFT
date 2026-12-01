@@ -8,9 +8,14 @@ length, input gaps, short sequences) and random option combinations from
 the chosen SET, runs both programs and reports any difference in stdout or
 exit status.  With --thread N, cmafft (only) runs with --thread N: its
 output must not depend on the thread count.  Failing inputs are kept in build/fuzz/ for reproduction.
+
+Upstream's results are cached in build/fuzz_cache/ (keyed on the input,
+the --add input and the options), so rerunning a seed only runs cmafft:
+`make quick` uses fixed seeds for that reason.  --no-cache bypasses it.
 """
 import argparse
 import concurrent.futures
+import hashlib
 import os
 import random
 import subprocess
@@ -20,8 +25,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, "ref", "bin", "mafft")
 NEW = os.environ.get("CMAFFT", os.path.join(ROOT, "build", "cmafft"))
 OUT = os.environ.get("FUZZ_OUT", os.path.join(ROOT, "build", "fuzz"))
+CACHE = os.path.join(ROOT, "build", "fuzz_cache")
 TIMEOUT = 600
 NEW_EXTRA = []   # --thread N for cmafft only
+USE_CACHE = [True]
+MAX_SIZE = [0]   # --max-size: skip cases with more residues than this
 
 AA = "ARNDCQEGHILKMFPSTWYV"
 NT = "ACGT"
@@ -182,10 +190,35 @@ def run(cmd):
     return p.returncode, p.stdout
 
 
+def ref_run(opts, text, addtext, cmd):
+    """The oracle's (status, stdout), cached on disk."""
+    if not USE_CACHE[0]:
+        return run(cmd)
+    h = hashlib.sha1(repr(opts).encode() + b"\0" + text.encode() + b"\0" + addtext.encode())
+    stem = os.path.join(CACHE, h.hexdigest())
+    try:
+        with open(stem + ".rc") as f:
+            rc = f.read().strip()
+        with open(stem + ".out", "rb") as f:
+            return (rc if rc == "timeout" else int(rc)), f.read()
+    except FileNotFoundError:
+        pass
+    rc, out = run(cmd)
+    os.makedirs(CACHE, exist_ok=True)
+    with open(stem + ".out.tmp", "wb") as f:
+        f.write(out)
+    os.replace(stem + ".out.tmp", stem + ".out")
+    with open(stem + ".rc.tmp", "w") as f:
+        f.write(str(rc))
+    os.replace(stem + ".rc.tmp", stem + ".rc")
+    return rc, out
+
+
 def one(case):
     idx, seed, optset = case
     rng = random.Random(seed)
     extra = []
+    addtext = ""
     if optset in ("m4add", "m4frag"):
         text, addtext = make_add_input(rng)
         addpath = os.path.join(OUT, f"{optset}_{seed}.add.fa")
@@ -201,10 +234,13 @@ def one(case):
     if optset in FORCED:
         opts += rng.choice(FORCED[optset])
     opts += extra
+    if MAX_SIZE[0] and sum(len(l) for l in (text + addtext).splitlines()
+                           if not l.startswith(">")) > MAX_SIZE[0]:
+        return idx, True, opts, None, "big", None
     path = os.path.join(OUT, f"{optset}_{seed}.fa")   # unique across concurrent runs
     with open(path, "w") as f:
         f.write(text)
-    ref = run([REF] + opts + [path])
+    ref = ref_run(opts, text, addtext, [REF] + opts + [path])
     if ref[0] == "timeout":  # the oracle is too slow on this one; skip it
         os.remove(path)
         if extra:
@@ -226,21 +262,31 @@ def main():
     ap.add_argument("-j", type=int, default=os.cpu_count())
     ap.add_argument("--options", default="m1", choices=sorted(OPTION_SETS))
     ap.add_argument("--thread", type=int, default=None)
+    ap.add_argument("--no-cache", action="store_true", help="always run the oracle")
+    ap.add_argument("--max-size", type=int, default=0,
+                    help="skip cases with more residues than this (quick runs)")
     a = ap.parse_args()
+    USE_CACHE[0] = not a.no_cache
+    MAX_SIZE[0] = a.max_size
     if a.thread is not None:
         NEW_EXTRA[:] = ["--thread", str(a.thread)]
     os.makedirs(OUT, exist_ok=True)
     cases = [(i, a.s * 1000003 + i, a.options) for i in range(a.n)]
-    fails = skipped = 0
+    fails = skipped = big = 0
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
         for idx, ok, opts, path, rrc, nrc in ex.map(one, cases):
+            if rrc == "big":
+                big += 1
+                continue
             if rrc == "timeout":
                 skipped += 1
                 print(f"SKIP case {idx}: oracle timed out ({' '.join(opts)})")
             if not ok:
                 fails += 1
                 print(f"DIFF case {idx}: {' '.join(opts)} {path} (rc ref {rrc}, new {nrc})")
-    print(f"{a.n - fails - skipped}/{a.n - skipped} identical" + (f" ({skipped} skipped)" if skipped else ""))
+    n = a.n - big
+    print(f"{n - fails - skipped}/{n - skipped} identical" + (f" ({skipped} skipped)" if skipped else "")
+          + (f" ({big} over --max-size)" if big else ""))
     sys.exit(1 if fails else 0)
 
 

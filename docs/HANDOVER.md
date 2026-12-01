@@ -1,4 +1,4 @@
-# Handover note (2026-12-01, after M6 threads)
+# Handover note (2026-12-01, after the M7 real-data harness)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -45,6 +45,11 @@ modes are out of scope. The user is fine with C (no C++).
   `parallel` (`par_for`, `par_tree`, `par_run`, `par_sync`).  First
   exact kernel speedups: integer SP scores, dense `match_calc`.  See "M6
   result" in PLAN.md (benchmarks, why each part is exact).
+- **M7 harness done**: `tools/realbench.py` (`fetch`, `run`) and `make
+  realcheck`: BAliBASE 3 (386 inputs) and HomFam (94 families) in the
+  git-ignored `bench/`; all 2702 BAliBASE x mode x thread runs identical.
+  Speed baseline in "M7 result" in PLAN.md.  Testing is now two-level
+  (`make quick` / `make gate`), see "Testing levels" in PLAN.md.
 - Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
   option"): `--fastaparttree`, `--memsave`, `--aamatrix`, `--treeout`, `--merge`, `--seed`, `--text`, `--weighti`,
   `--unalignlevel/--allowshift`, `--retree 0` with the pair options, `--add`
@@ -69,25 +74,40 @@ modes are out of scope. The user is fine with C (no C++).
 - `build/coverage/`: gcov build of upstream (`tools/coverage.sh`);
   `python3 -I tools/gcov_view.py FILE.c.gcov [function...]` shows only the
   lines that ran.
+- `bench/`: real data from `tools/realbench.py fetch` (BAliBASE tarball from
+  lbgi.fr; HomFam from Zenodo record 3899933 because clustal.org blocks
+  scripts behind Cloudflare: its 2011 `*_ref.vie`/`*_test-only.vie`
+  files, combined into `bench/homfam/inputs/<fam>.fa`), upstream output
+  cache `bench/out/ref/`, result TSVs `bench/results/`.
 - The shell locale is Danish: `printf` with decimals breaks unless
   `LC_ALL=C` (the scripts set it). gcc 16, Linux x86-64, 32 cores.
 
-## Verification (run before every commit)
+## Verification (two levels; see "Testing levels" in PLAN.md)
 
-- `make check` = `make test` (64 cases vs `tests/expected/`) + `make unit`
+- **Inner loop** (each feature / optimisation, minutes): `make quick`,
+  narrowed with `QUICKSETS=... QUICKK=...` to the work at hand, plus the
+  module's unit test; commit locally after each feature.
+- **Gate** (once per set of features, before calling it done):
+  `make gate` = `make check` + `make realcheck`, and a 2000-case fuzz of
+  each affected option set:
+  `python3 -I tools/fuzz_compare.py -n 2000 -s <seed> --options m2`.
+- `make check` = `make test` (66 cases vs `tests/expected/`) + `make unit`
   (differential tests in `tests/unit/`, linked against upstream objects) +
-  100 random `m1`, `m2` and `m3` cases and 50 of each M4/M5 set (`m4add`,
-  `m4frag`, `m4dir`, `m4any`, `m4auto`, `m5`) from `tools/fuzz_compare.py`,
-  and 50 each of m1/m2/m3/m4add/m5 with `--thread 4` (for cmafft only:
-  `fuzz_compare.py --thread N` compares threaded cmafft with the
+  random cases of every option set, single-threaded and with `--thread 4`
+  (`fuzz_compare.py --thread N` compares threaded cmafft with the
   single-threaded oracle).
-- Bigger fuzz: `python3 -I tools/fuzz_compare.py -n 2000 -s <seed> --options m2`.
-  Option pools are `OPTION_SETS[...]`; `FORCED[set]` adds one option group
-  to every case (m2: a `--maxiterate` value; m3: a pair option and an
-  iteration count).  Add a set per milestone.  `CMAFFT=<binary>` and
-  `FUZZ_OUT=<dir>` let a second run (e.g. a mutant) go in parallel.
-  Cases where the oracle exceeds 600 s are skipped (reported as SKIP);
-  75 x 1200 aa with 16 iterations can take ~9 min.
+- `make realcheck`: BAliBASE x 7 modes, cmafft `--thread 0` and `4`,
+  identity only (~35 min the first time, upstream cached afterwards in
+  `bench/out/ref/`).  `realbench.py run` with `-j 1` (default) times
+  upstream, cmafft `--thread 0` and `--thread 16` per case (wall, peak
+  RSS via GNU time); differing outputs go to `bench/out/diff/`.
+- Fuzz details: option pools are `OPTION_SETS[...]`; `FORCED[set]` adds one
+  option group to every case (m2: a `--maxiterate` value; m3: a pair option
+  and an iteration count).  Add a set per milestone.  Upstream outputs are
+  cached in `build/fuzz_cache/` (key: input, add input, options), so fixed
+  seeds only rerun cmafft.  `CMAFFT=<binary>` and `FUZZ_OUT=<dir>` let a
+  second run (e.g. a mutant) go in parallel.  Cases where the oracle
+  exceeds 600 s are skipped (SKIP).
 - Long-sequence (memsave, > 30 kb) path: generate ~4 x 33 kb DNA and compare
   with `ref/bin/mafft`, with and without `--nofft` (not automated yet).
 
@@ -180,44 +200,31 @@ None (M3-M5 committed as d8c834f, M6 threads as the commit after it).
 
 ## Next
 
-**First: real-data harness (decided with the user, 2026-12-01).**  Before
-more performance work, add a harness that runs real alignment benchmarks
-through upstream and cmafft, so later optimisations are checked and
-profiled on real data, not only on simulated inputs:
+Agreed with the user (2026-12-01): continue implementing, using the
+two-level testing (`make quick` per feature, `make gate` + 2000-case fuzz
+once at the end of a set).  Suggested set, in order (the user may pick
+another):
 
-1. Ask the user whether to download the datasets or use their copies:
-   BAliBASE 3 (lbgi.fr; ~218 reference sets + full-length variants) and a
-   few HomFam families (large families, 10^3-10^5 sequences).  Put them in
-   a git-ignored `bench/` (like `ref/`), never in git.
-2. `tools/realbench.sh` (or .py): for each input x mode (`--auto`,
-   FFT-NS-2, FFT-NS-i, L-INS-i, G-INS-i, E-INS-i, `--parttree`), run
-   upstream `--thread 0`, cmafft `--thread 0` and `--thread 16`; compare
-   bytes; record wall time and peak memory (`/usr/bin/time -f "%e %M"`);
-   print a table like "M6 result".  Skip L/G/E-INS on large sets
-   (> ~200 sequences) and cap upstream runtime per case.
-3. `make realcheck`: BAliBASE x all modes, identity only (too slow for
-   `make check`).  Rerun it after every kernel optimisation: an FP-order
-   change shows in only ~1/100 fuzz cases (M6 mutation check).
-4. Take a speed baseline on a few real families now and profile them; the
-   hot spots may differ from the simulated `gen_testdata` inputs
-   (anchors, gap patterns, refinement accept rate).
+1. `--auto` on >= 20000 sequences (upstream switches strategy there; the
+   big HomFam families need it).
+2. `--retree 0` (FFT-NS output differs from upstream; found in M5).
+3. `--treeout`, `--aamatrix`.
+4. `--add` with L/G/E-INS (tbfast `nadd`), `--addfragments` with
+   `--localpair`/`--6merpair` (addsingle without `-d`), `--mapout`.
 
-Accuracy (SP/TC with `bali_score`) needs no run: output is byte-identical
-to MAFFT 7.526, so the scores are MAFFT's.  The final published speed
-table (and big HomFam FFT-NS-i runs, hours single-threaded) comes at the
-end of development.
+Then performance against the M7 baseline: A__align's DP loop
+(`dp_align_profile`, ~45% of FFT-NS-i) and `match_calc` (~40%) dominate
+refinement; the DP loop is latency-bound on the horizontal chain (a
+two-pass split was slower).  Refinement speedup from threads is limited by
+accepts: every accepted trial drains the running (stale) trials, which
+cannot stop inside Falign; a cancel flag checked inside the DP loops would
+help.  Memory with 16 threads is up to 6x upstream (M7 result).  Threads
+not yet used: `addsingle`, `parttree`, `direction`, the `--add` tree.
+Profile on real data first (`realbench.py run --filter ... -j 1`, then
+`perf record` on the slow case); take HomFam timings (FFT-NS-2,
+`--parttree`, `--auto` on families from 10^2 to 10^5 sequences).
 
-Then performance, single-threaded: A__align's DP loop (`dp_align_profile`,
-~45% of FFT-NS-i) and `match_calc` (~40%) dominate refinement; the DP
-loop is latency-bound on the horizontal chain (a two-pass split was
-slower).  Refinement speedup from threads is limited by accepts: every
-accepted trial drains the running (stale) trials, which cannot stop inside
-Falign; a cancel flag checked inside the DP loops would help.  Threads not
-yet used: `addsingle`, `parttree`, `direction`, the `--add` tree.
-Open follow-ups, if wanted: `--retree 0` (see State), `--treeout`;
-M4 follow-ups: `--add` with L/G/E-INS (tbfast `nadd`),
-`--addfragments` with `--localpair`/`--6merpair` (addsingle without `-d`),
-`--mapout`.  Unverified: upstream's switch to the memsave aligner
-(`alg = 'M'`) is global and stays on for the second guide tree of
-FFT-NS-2, while `progressive.c` resets it per tree; a 3 x 31 kb + 5 x 600
-test gave identical output, so it may not be observable.
+Unverified: upstream's switch to the memsave aligner (`alg = 'M'`) is
+global and stays on for the second guide tree of FFT-NS-2, while
+`progressive.c` resets it per tree; a 3 x 31 kb + 5 x 600 test gave
+identical output, so it may not be observable.

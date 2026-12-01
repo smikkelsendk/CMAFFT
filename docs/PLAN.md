@@ -86,6 +86,29 @@ Rules:
    before it is optimised. Keep float/double choices and loop order where they
    affect results; record any intentional deviation in this file.
 
+## Testing levels
+
+Agreed 2026-12-01: the full verification after every step made progress
+slow.  Byte identity makes late detection cheap (a failing case is
+bisected over small commits), so testing has two levels:
+
+- **Inner loop, per feature or optimisation (minutes):** `make quick`,
+  narrowed to the work at hand (`QUICKSETS=m4add QUICKK=add`): the
+  matching regression cases, 30 fuzz cases per set with fixed seeds
+  (upstream's outputs come from `build/fuzz_cache/`, so only cmafft runs)
+  and one threaded set.  Plus the module's unit test if it has one, a new
+  regression case for a new option, and for kernel work the exactness
+  argument / `diff_profile` and a small real-data sample
+  (`realbench.py run --filter BBS1 --modes fftnsi --no-time -j 32`).
+  Commit locally after each feature.
+- **Gate, once per set of features or optimisations (hours):**
+  `make gate` (= `make check` + `make realcheck`), a 2000-case fuzz of
+  each affected option set, mutation checks for new differential tests,
+  then update PLAN/HANDOVER.  A difference found here is bisected over
+  the local commits.
+- **Not part of either:** timing runs (`realbench.py run -j 1`) measure
+  progress; they are run when optimising, on an idle machine.
+
 ## Milestones
 
 | # | milestone | cases that must pass |
@@ -97,7 +120,7 @@ Rules:
 | M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | ✅ +13 (64 cases) |
 | M5 | `parttree` | ✅ +2 (66 cases, the whole corpus) |
 | M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | ✅ threads (output independent of the thread count) + first kernel work; see M6 result |
-| M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline, then continued performance work against it | identical on all real inputs; final speed table at the end |
+| M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline, then continued performance work against it | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -426,13 +449,43 @@ cases differ); a tree scheduler that ignores the dependencies (45/60 m1,
 additions rarely reaches the output, so the exactness of the dense
 `match_calc` rests on the argument above and on `diff_profile`).
 
-### Next: real-data harness (M7)
+### M7 result (harness and speed baseline)
 
-Agreed 2026-12-01: identity on real data now (it is a regression test
-for the remaining kernel work, which the fuzz checks weakly), a speed
-baseline now to steer optimisation, the final benchmark table at the end.
-Accuracy benchmarks are unnecessary (byte-identical output = MAFFT's
-scores).  Details and steps in HANDOVER.md, "Next".
+`tools/realbench.py fetch` puts BAliBASE 3.0 (386 inputs: 218 full-length
+BB + 168 homologous-region BBS, 4-142 sequences) and HomFam (94 families,
+93-93,681 sequences: the reference sequences without gaps + the test
+sequences) in the git-ignored `bench/`.  `realbench.py run` aligns each
+input in 7 modes (`--auto`, FFT-NS-2, FFT-NS-i, L/G/E-INS-i, `--parttree`)
+with upstream `--thread 0` (cached in `bench/out/ref/`) and cmafft at the
+given thread counts, and compares bytes, wall time and peak RSS.
+
+Identity: all 386 x 7 BAliBASE runs are byte-identical, cmafft at
+`--thread 0` and `--thread 4` (`make realcheck`), and at `--thread 16` in
+the timed run below.
+
+Speed baseline (the 24 BAliBASE inputs with >= 80 sequences, one case at
+a time, idle i9-13900K; summed wall seconds over the 24 inputs):
+
+| mode | upstream | cmafft 1 thread | x | cmafft 16 threads | x |
+|---|---|---|---|---|---|
+| `--auto` (L-INS-i here) | 146.5 | 115.9 | 1.26 | 33.7 | 4.35 |
+| FFT-NS-2 | 8.7 | 4.2 | 2.06 | 2.3 | 3.77 |
+| FFT-NS-i | 77.8 | 67.0 | 1.16 | 19.2 | 4.05 |
+| L-INS-i | 190.8 | 155.7 | 1.23 | 48.0 | 3.98 |
+| G-INS-i | 176.7 | 154.6 | 1.14 | 45.8 | 3.85 |
+| E-INS-i | 191.5 | 180.7 | 1.06 | 52.5 | 3.65 |
+| `--parttree` | 8.9 | 4.8 | 1.85 | 4.8 | 1.86 |
+
+Peak memory: single-threaded cmafft is at or below upstream (largest case
+54 vs 62 MiB).  With 16 threads it is up to ~390 MiB (mean ~110 MiB, FFT-NS-i
+~200): per-thread workspaces and the speculative refinement trials.
+Harmless at this size; to check on HomFam before anything is tuned.
+
+Short runs flatter cmafft (upstream's script and temp files cost ~0.2 s
+per run), so FFT-NS-2's 2x is partly start-up.  The slow modes are the
+honest single-thread comparison: 1.06-1.26x, i.e. the kernels are about
+upstream's speed; threads give ~4x.  HomFam timings (large N) not taken
+yet.
 
 ### Lessons for M2+
 
