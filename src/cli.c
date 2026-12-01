@@ -638,7 +638,6 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 			die( "--addfragments, --addfull or --addlong is not yet supported for --large or --memsavetree\n"
 			     "Use --add newsequences --memsavetree\n"
 			     "Or, --addfragments (long, full) newsequences, without --memsavetree\n" );
-		if( o->nadd > 0 ) unsupported( "--add with --large/--memsavetree" );
 		if( o->mergetable )
 			die( "--merge is not yet supported for --large or --memsavetree\n"
 			     "Use --merge without --memsavetree\n" );

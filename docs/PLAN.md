@@ -123,7 +123,7 @@ bisected over small commits), so testing has two levels:
 | M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
 | M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ all items; gate passed (96 regression cases, BAliBASE realcheck, 2000-case fuzz of 10 sets); see "M8 result" |
 | M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | ✅ 1.4-3.5x upstream on one thread, 3.9-7.3x on 16 (BAliBASE), all identical; see "M9 result" |
-| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | in progress: `--merge` ✅ (see M10 result) |
+| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | in progress: `--merge` ✅, `--large` with `--add` ✅ (see M10 result) |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -638,6 +638,14 @@ in dvtditr differ only in the matrix layout).  Upstream behaviour kept:
 Verification: 7 regression cases (103 total), fuzz set `m10merge`
 (prealigned groups, shuffled order, malformed tables, CRLF, comments):
 1300 cases + 300 with `--thread 4` identical; ASan+UBSan 400 cases clean.
+
+`--large` / `--memsavetree` with `--add` (2026-12-01): upstream's
+disttbfast has nothing specific to the combination (the compact tree
+feeds the usual add plan), and cmafft's code paths already composed; only
+the refusal in `cli.c` was lifted.  `--addfragments` etc. with `--large`
+stay refused, as upstream.  2 regression cases; fuzz set `m10largeadd`
+(m4add options + `--large`/`--memsavetree`): 1300 + 300 `--thread 4`
+identical.
 
 ### Lessons for M2+
 

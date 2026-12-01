@@ -76,7 +76,7 @@ modes are out of scope. The user is fine with C (no C++).
   `--weighti`, `--unalignlevel/--allowshift`, `--10merpair` with
   fragments, `--addtotop/--addtoroot/--addprofile/--compactmapout`,
   `--auto` on >= 200000
-  sequences, `--large` with the pair options, `--parttree` or `--add`,
+  sequences, `--large` with the pair options or `--parttree`,
   `--treeout` with `--parttree` or `--addfragments`.  Still
   single-threaded: the `--add` tree (upstream too: its merges change rows
   outside the merged groups), addsingle with `--localpair` or near the
@@ -285,7 +285,7 @@ pushed.
 M10 (agreed with the user 2026-12-01), in this order, each with
 regression cases, a fuzz option set and `make quick`; gate at the end:
 1. `--merge` ✅ (merge.c, constrained tree; see "M10 result" in PLAN.md);
-2. `--large` with `--add`;
+2. `--large` with `--add` ✅ (only the refusal was lifted);
 3. `--auto` on >= 200000 sequences;
 4. `--unalignlevel` / `--allowshift`.
 The order is a judgement of how much each is used (no usage data).

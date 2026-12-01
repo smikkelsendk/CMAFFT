@@ -106,8 +106,13 @@ OPTION_SETS["m8mapout"] = OPTION_SETS["m3"] + [
 OPTION_SETS["m10merge"] = OPTION_SETS["m3"] + [
     ["--localpair"], ["--globalpair"], ["--genafpair"], ["--maxiterate", "2"], ["--maxiterate", "1000"],
     ["--auto"], ["--treeout"], ["--retree", "0"], ["--adjustdirection"], ["--anysymbol"], ["--reorder"]]
+# M10: --add with --large / --memsavetree (the compact guide tree)
+OPTION_SETS["m10largeadd"] = OPTION_SETS["m1"] + [["--keeplength"], ["--keeplength"], ["--anysymbol"],
+                                                ["--adjustdirection"], ["--retree", "1"], ["--retree", "0"],
+                                                ["--mapout"], ["--treeout"], ["--reorder"], ["--auto"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m10largeadd": [["--large"], ["--memsavetree"]],
     "m8mapout": [["--mapout"]],
     "m8addpair": [[p] + it for p in ["--localpair", "--globalpair", "--genafpair"]
                   for it in [[], ["--maxiterate", "1000"], ["--maxiterate", "2"]]],
@@ -334,12 +339,12 @@ def one(case):
     rng = random.Random(seed)
     extra = []
     addtext = ""
-    if optset in ("m4add", "m4frag", "m8addpair", "m8fragpair", "m8mapout"):
+    if optset in ("m4add", "m4frag", "m8addpair", "m8fragpair", "m8mapout", "m10largeadd"):
         text, addtext = make_add_input(rng)
         addpath = os.path.join(OUT, f"{optset}_{seed}.add.fa")
         with open(addpath, "w") as f:
             f.write(addtext)
-        addopt = ("--add" if optset in ("m4add", "m8addpair") else
+        addopt = ("--add" if optset in ("m4add", "m8addpair", "m10largeadd") else
                   rng.choice(["--add", "--addfragments", "--addfull", "--addlong"]) if optset == "m8mapout" else
                   rng.choice(["--addfragments", "--addfull", "--addlong"]))
         extra = [addopt, addpath]

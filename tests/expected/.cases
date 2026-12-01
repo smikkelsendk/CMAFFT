@@ -1,7 +1,2 @@
-merge_p	--merge $D/merge_p.tab $D/merge_p.fa
-merge_fftnsi_p	--merge $D/merge_p.tab --maxiterate 1000 $D/merge_p.fa
-merge_linsi_p	--merge $D/merge_p.tab --localpair --maxiterate 1000 $D/merge_p.fa
-merge_ginsi_preserve_p	--merge $D/merge_p_preserve.tab --globalpair --maxiterate 1000 $D/merge_p.fa
-merge_preserve_p	--merge $D/merge_p_preserve.tab --clustalout $D/merge_p.fa
-merge_auto_d	--merge $D/merge_d.tab --auto $D/merge_d.fa
-merge_retree1_d	--merge $D/merge_d.tab --retree 1 --reorder $D/merge_d.fa
+add_large_p	--large --add $D/add_new.fa $D/add_base.aln
+add_memsavetree_keeplen_p	--memsavetree --add $D/add_new.fa --keeplength --retree 1 $D/add_base.aln
