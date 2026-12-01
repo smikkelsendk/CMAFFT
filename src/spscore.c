@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 #include "spscore.h"
 
@@ -16,30 +19,42 @@
 double sp_pairscore( const scoring *sc, const char *seq1, const char *seq2, int penal )
 {
 	const unsigned char *a = (const unsigned char *)seq1, *b = (const unsigned char *)seq2;
-	long long v = 0;
+	long long v = 0, opens = 0;
+	int lasta = 0, lastb = 0, k = 0, len = (int)strlen( seq1 );
 
 	/* naivepairscore11 on the strings without their common gap columns
-	 * (commongappickpair), walked here in place: a gap run in the
-	 * compacted string is a run of gaps in that sequence here */
-	for( ;; )
+	 * (commongappickpair): residue pairs score amino_dis, and a gap run
+	 * (penal) opens at a column where one string has a gap and did not
+	 * have one in the previous column that is not gap-gap (lasta, lastb).
+	 * Gap-gap columns change nothing, so they are skipped 16 at a time.
+	 * The same as upstream's run-skipping loop (checked on random gapped
+	 * pairs); all integers, so the order of the sums does not matter. */
+#define SP_COLUMN( kk ) do { \
+		int ga_ = a[kk] == '-', gb_ = b[kk] == '-'; \
+		v += sc->amino_dis[a[kk]][b[kk]] & -!( ga_ | gb_ ); \
+		opens += ( ga_ & !lasta ) | ( gb_ & !lastb ); \
+		lasta = ga_; lastb = gb_; \
+	} while( 0 )
+#ifdef __SSE2__
 	{
-		while( *a == '-' && *b == '-' ) { a++; b++; }
-		if( !*a ) break;
-		if( *a == '-' )
+		const __m128i gap = _mm_set1_epi8( '-' );
+		for( ; k+16<=len; k+=16 )
 		{
-			v += penal;
-			while( *a == '-' ) { a++; b++; }
-			continue;
+			__m128i va = _mm_loadu_si128( (const __m128i *)( a+k ) ), vb = _mm_loadu_si128( (const __m128i *)( b+k ) );
+			unsigned live = ~(unsigned)_mm_movemask_epi8( _mm_and_si128( _mm_cmpeq_epi8( va, gap ), _mm_cmpeq_epi8( vb, gap ) ) ) & 0xffffu;
+			while( live )
+			{
+				int kk = k + __builtin_ctz( live );
+				live &= live - 1;
+				SP_COLUMN( kk );
+			}
 		}
-		if( *b == '-' )
-		{
-			v += penal;
-			while( *b == '-' ) { a++; b++; }
-			continue;
-		}
-		v += sc->amino_dis[*a++][*b++];
 	}
-	return (double)v;
+#endif
+	for( ; k<len; k++ )
+		if( !( a[k] == '-' && b[k] == '-' ) ) SP_COLUMN( k );
+#undef SP_COLUMN
+	return (double)( v + opens * penal );
 }
 
 /* one pair of intergroup_score; T is the type of the sum */
