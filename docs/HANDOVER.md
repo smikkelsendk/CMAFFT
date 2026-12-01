@@ -1,4 +1,4 @@
-# Handover note (2026-12-01, M8 done, next M9)
+# Handover note (2026-12-01, M9 done; all planned milestones done)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -64,6 +64,13 @@ modes are out of scope. The user is fine with C (no C++).
   (addsingle without `-d`: full constraint table, `lh_full_*` in
   localhom.c) and `--6merpair` (`kmer_distance_add`); `--mapout` /
   `--mapoutfile` (`deletemap_text` in cli.c, `<addfile>.map`).
+- **M9 done** (performance, see "M9 result" in PLAN.md): exact kernel
+  work (`match_calc` on non-zero profile rows + AVX2 clone, branch-free
+  DP rows via inline-asm `maxsd`/`comisd`+`cmov`, `lh_fill_imp` residue
+  maps, SSE2 `sp_pairscore`), stale refinement trials stop inside the
+  DP, threads for addsingle, parttree (`par_dag`) and
+  `--adjustdirectionaccurately`, lazy member lists (memory).  BAliBASE
+  (>= 80 seqs): 1.4-3.5x upstream on one thread, 3.9-7.3x on 16.
 - Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
   option"): `--fastaparttree`, `--memsave`, `--merge`, `--seed`, `--text`,
   `--weighti`, `--unalignlevel/--allowshift`, `--10merpair` with
@@ -71,8 +78,10 @@ modes are out of scope. The user is fine with C (no C++).
   `--auto` on >= 200000
   sequences, `--large` with the pair options, `--parttree` or `--add`,
   `--treeout` with `--parttree` or `--addfragments`.  Still
-  single-threaded: `addsingle` (`--addfragments` etc. after the pairwise
-  stage), `parttree`, `direction`, the `--add` tree.
+  single-threaded: the `--add` tree (upstream too: its merges change rows
+  outside the merged groups), addsingle with `--localpair` or near the
+  memsave switch, the steps of `direction` (each sees earlier reversals),
+  the fast (non-accurate) `--adjustdirection`.
 - `make test-all` and `make test` both run all corpus cases (96 now)
   (`tests/supported_cases` is the name regex).
 
@@ -121,6 +130,11 @@ modes are out of scope. The user is fine with C (no C++).
   seeds only rerun cmafft.  `CMAFFT=<binary>` and `FUZZ_OUT=<dir>` let a
   second run (e.g. a mutant) go in parallel.  Cases where the oracle
   exceeds 600 s are skipped (SKIP).
+- Speed: `tools/perfbench.sh [-b binary] [-t threads] [-k regex] [-r n]`
+  times 8 synthetic cases (generated into `build/perf/`, upstream
+  outputs cached there) and checks identity; compare two builds by
+  building the old commit into `build/cmafft.<name>` (`git stash`, `make`,
+  `cp`).  Real data: `realbench.py run -j 1` (see M9 result for the set).
 - Long-sequence (memsave, > 30 kb) path: generate ~4 x 33 kb DNA and compare
   with `ref/bin/mafft`, with and without `--nofft` (not automated yet).
 
@@ -230,6 +244,30 @@ pushed.
 - Side files (`.tree`, `.map`) are compared by `run_tests.sh` (collected
   into `<case>.tree`) and by `fuzz_compare.py` (appended to stdout).
 
+## Pitfalls from M9
+
+- GCC turns `x > y ? a : b` into a branch when an operand is loaded from
+  memory, unpredictably per loop; with random DP conditions that cost
+  ~20%.  `sel_gt` / `sel_gt_i` / `sel_ge_i` (dpalign.c) force `maxsd` /
+  `comisd`+`cmov` with inline asm; check `perf stat -e
+  cpu_core/branch-misses/` after touching a DP loop.  Intrinsics
+  (`_mm_max_sd`) cost extra `movq`s; plain masks cost 4-5 instructions.
+- The DP loop is throughput-bound (IPC ~4.4), not latency-bound: fewer
+  instructions per cell helped, interleaving two rows did not.
+- Measure each change against the previous build (`perfbench.sh -b`):
+  the machine drifts by ~5% over a day, and "improvements" were twice
+  regressions (SIMD `sp_intergroup_score`, the first `sp_pairscore`).
+- Upstream state carried across loop iterations (the memsave switch in
+  addsingle and parttree, row reallocation) is what blocks parallelism;
+  either prove it cannot trigger or abort and redo serially (parttree).
+- ThreadSanitizer: build with `-fsanitize=thread -O1 -g` and the same
+  `CMAFFT=` wrapper (`TSAN_OPTIONS=exitcode=97:halt_on_error=1`).
+- `target_clones` (the AVX2 `match_calc`) makes sanitizer builds crash at
+  startup (the ifunc resolver runs before their runtime); it is left out
+  when `__SANITIZE_THREAD__`/`__SANITIZE_ADDRESS__` is defined.  A
+  sanitizer run where every case fails with rc -11 is this, not a bug.
+- `gen_testdata.py --help` writes the corpus into `./--help`.
+
 ## Pitfalls from M6
 
 - The machine is a hybrid i9-13900K (8 P-cores with HT + 16 E-cores);
@@ -244,19 +282,15 @@ pushed.
 
 ## Next
 
-M8 is done (all four items, gate passed 2026-12-01).
-
-**M9, next:** performance against the M7 baseline: A__align's DP loop
-(`dp_align_profile`, ~45% of FFT-NS-i) and `match_calc` (~40%) dominate
-refinement; the DP loop is latency-bound on the horizontal chain (a
-two-pass split was slower).  Refinement speedup from threads is limited by
-accepts: every accepted trial drains the running (stale) trials, which
-cannot stop inside Falign; a cancel flag checked inside the DP loops would
-help.  Memory with 16 threads is up to 6x upstream (M7 result).  Threads
-not yet used: `addsingle`, `parttree`, `direction`, the `--add` tree.
-Profile on real data first (`realbench.py run --filter ... -j 1`, then
-`perf record` on the slow case); take HomFam timings (FFT-NS-2,
-`--parttree`, `--auto` on families from 10^2 to 10^5 sequences).
+M9 is done (gate: see "M9 result" in PLAN.md).  All milestones in PLAN.md
+are done; nothing is pushed.  Candidates, none decided with the user:
+- the unsupported options listed under "State" (`--merge`, `--seed`,
+  `--addprofile`/`--addtotop`/`--addtoroot`, `--compactmapout`,
+  `--unalignlevel`/`--allowshift`, `--fastaparttree`, `--memsave`,
+  `--text`, `--weighti`, `--auto` on >= 200000 sequences, ...);
+- memory with many threads in refinement (8 slots x L^2 matrices);
+- `sp_intergroup_score` (~10% of x-INS-i/FFT-NS-i refinement) and
+  `local_align` (L-INS pairwise) are the untouched hot spots.
 
 Unverified: upstream's switch to the memsave aligner (`alg = 'M'`) is
 global and stays on for the second guide tree of FFT-NS-2, while

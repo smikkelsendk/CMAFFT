@@ -122,7 +122,7 @@ bisected over small commits), so testing has two levels:
 | M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | ✅ threads (output independent of the thread count) + first kernel work; see M6 result |
 | M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
 | M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ all items; gate passed (96 regression cases, BAliBASE realcheck, 2000-case fuzz of 10 sets); see "M8 result" |
-| M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | identical on all real inputs |
+| M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | ✅ 1.4-3.5x upstream on one thread, 3.9-7.3x on 16 (BAliBASE), all identical; see "M9 result" |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -522,6 +522,77 @@ sweep (`CMAFFT=` wrapper running `valgrind --error-exitcode=99`, every
 fuzz set, small inputs) then found a one-element heap overflow in
 `add_restorecommongaps`, inherited from upstream's `restorecommongaps`;
 both are fixed (417c299), output unchanged.
+
+### M9 result
+
+All changes keep the output byte-identical; each says why in the code.
+
+Kernels (single thread):
+
+| change | where | why it is exact |
+|---|---|---|
+| `match_calc` sums only the rows of each profile that have a non-zero entry (DNA: ~4 of 26), keeps 16 columns in registers across the rows, AVX2 clone (`target_clones`) | `dpalign.c` | left-out products are +-0; each column keeps upstream's order of additions; no FMA (`-ffp-contract=off`) |
+| DP row loops of A__align, the constrained part aligner and G__align11: indexed, branch-free (`sel_gt` = `maxsd`, `sel_gt_i`/`sel_ge_i` = `comisd` + `cmov`, inline asm; C fallbacks) | `dpalign.c` | the same comparisons, so the same ties, +-0 and NaN behaviour; the compiler had turned some ternaries into branches (1.5 G mispredicts) |
+| `lh_fill_imp`: block start/end columns from a per-row residue-to-column map instead of `movereg`'s scan per pair and block | `localhom.c` | the same columns (`movereg` kept for out-of-range coordinates) |
+| `sp_pairscore`: one pass with a gap state, gap-gap columns skipped 16 at a time (SSE2) | `spscore.c` | integer sums; checked against the old loop on 7 M random gapped pairs |
+| stale refinement trials stop inside the DP (every 32 rows) | `dpalign.c`, `fftalign.c` | the trial is discarded anyway; profile reuse is never used in refinement |
+
+Threads (stages that were single-threaded):
+
+| stage | how |
+|---|---|
+| `--addfragments/--addfull/--addlong` (addsingle) | the added sequences in parallel (`par_for`); serial if the memsave switch could happen (2 x (alignment length + longest addition) > 50000) or with constraints (`calcimportance` writes shared lists) |
+| `--parttree` | the group alignments are recorded in upstream's order and run as a dependency graph (`par_dag`, new): each after the last earlier one touching any of its rows; a realloc or the memsave switch aborts and everything is redone in order |
+| `--adjustdirectionaccurately` | the scores within each step, and the self scores, in parallel |
+
+Memory: the progressive tree builds each step's member list when the step
+runs and frees the children's (all lists at once are O(nseq x depth));
+`guide_tree_weights` walks from each leaf up the parents instead (same
+operations per sequence, same order).  rrm (27,610 sequences, `--auto`):
+236 -> 120 MiB on one thread (upstream 143).
+
+Tried and dropped: a two-row interleaved DP loop (2-3%: the loop is
+throughput-bound, IPC 4.4, not latency-bound); `sp_intergroup_score` with
+gap-gap skipping (slower: refinement groups have few gap-gap columns);
+a branch-free `local_align` (no gain).
+
+Final speed table (the M7 set: the 24 BAliBASE inputs with >= 80
+sequences, one case at a time, idle i9-13900K; summed wall seconds;
+all 168 x 2 runs identical; M7 ratios in brackets):
+
+| mode | upstream | cmafft 1 thread | x | cmafft 16 threads | x |
+|---|---|---|---|---|---|
+| `--auto` (L-INS-i here) | 146.5 | 92.2 | 1.59 (1.26) | 21.7 | 6.76 (4.35) |
+| FFT-NS-2 | 8.7 | 2.5 | 3.54 (2.06) | 1.5 | 5.74 (3.77) |
+| FFT-NS-i | 77.8 | 45.7 | 1.70 (1.16) | 12.9 | 6.03 (4.05) |
+| L-INS-i | 190.8 | 117.1 | 1.63 (1.23) | 29.5 | 6.48 (3.98) |
+| G-INS-i | 176.7 | 76.2 | 2.32 (1.14) | 24.3 | 7.26 (3.85) |
+| E-INS-i | 191.5 | 137.6 | 1.39 (1.06) | 31.1 | 6.16 (3.65) |
+| `--parttree` | 8.9 | 2.6 | 3.38 (1.85) | 2.3 | 3.87 (1.86) |
+
+HomFam (FFT-NS-2 and `--parttree` on 9 families of 93-13,277 sequences,
+all identical): FFT-NS-2 77.6 s upstream, 40.5 s on one thread (1.91x),
+6.4 s on 16 (12.1x); `--parttree` 12.9 / 8.0 s (1.60x) before it was
+threaded (lyase_1 then 4.52 -> 2.94 s on 16 threads).  `--auto` on rrm
+(27,610): upstream 225 s, cmafft 92 s on one thread, 12 s on 16.
+Other: `--addfragments` (300 aligned + 1000 fragments of tim) upstream
+46.7 s, cmafft 32.6 s / 3.6 s; `--adjustdirectionaccurately` (300 x
+1.5 kb DNA) 169.5 s -> 18.8 s on 16 threads.
+
+`tools/perfbench.sh` (synthetic, one thread, seconds; M8 -> M9):
+FFT-NS-2 2000 x 300 aa 10.4 -> 7.4, 300 x 1.5 kb DNA 13.6 -> 4.7;
+FFT-NS-i 100 x 400 aa 27.7 -> 16.9, 100 x 1 kb DNA 94.7 -> 33.5;
+NW-NS-i 27.6 -> 16.4; L-INS-i 24.8 -> 17.0; G-INS-i 31.1 -> 18.4;
+E-INS-i 100 x 1 kb DNA 151 -> 84.
+
+Memory with 16 threads: on BAliBASE up to ~400 MiB (mean ~104; upstream
+single-threaded at most 62).  The peak is the speculative refinement:
+each of the 8 trial slots holds an L x L constraint matrix (`imp`) and
+traceback matrix, as upstream's threaded refinement does per thread; it
+grows with the square of the alignment length.  glibc's per-thread
+arenas add 10-20%.
+
+Gate (2026-12-01): `make gate` rc=0 (linsi/ginsi/einsi/parttree 386/386 identical on BAliBASE); 2000-case fuzz (seed 8) identical for m1, m2, m3 (1997, 3 skipped), m4add, m4frag, m4dir, m4any, m4auto, m5, m8large, m8retree, m8treeout, m8aamatrix, m8addpair, m8fragpair, m8mapout; 500-case `--thread 4` fuzz (seed 9) identical for m2, m3, m4frag, m4dir, m5, m8fragpair. Sanitizers: TSan over 301 threaded cases and ASan+UBSan over 641 cases, both clean.
 
 ### Lessons for M2+
 
