@@ -69,6 +69,11 @@ static inline int sel_ge_i( double x, double y, int a, int b )
 #endif
 }
 
+static int dp_cancelled( const dp_profile_args *a, int i )
+{
+	return a->cancel && ( i & 31 ) == 0 && __atomic_load_n( a->cancel, __ATOMIC_RELAXED ) != a->cancel_ver;
+}
+
 dp_workspace *dp_workspace_new( void )
 {
 	dp_workspace *ws = xcalloc( 1, sizeof *ws );
@@ -1628,6 +1633,12 @@ double dp_align_profile( dp_workspace *ws, const scoring *sc, const dp_profile_a
 			warpjpt = warpj + 1;
 		}
 
+		if( !trywarp && dp_cancelled( a, i ) )
+		{
+			ws->pf.previouscall = 0;   /* no profile reuse after this */
+			free( mseq1 ); free( mseq2 ); free( mseqbuf );
+			return 0.0;
+		}
 		if( !trywarp )
 		{
 			/* the loop below without warp (dp_cell) */
@@ -2046,6 +2057,11 @@ double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_prof
 		gf1va = gapfreq1[i];
 		gf1vapre = gapfreq1[i-1];
 
+		if( dp_cancelled( a, i ) )
+		{
+			free( mseq1 ); free( mseq2 ); free( mseqbuf );
+			return 0.0;
+		}
 		{
 			/* upstream's row loop (as in dp_align_profile), indexed and
 			 * branch-free; all four comparisons are '>' here */

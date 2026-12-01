@@ -47,6 +47,11 @@ typedef struct {
 	 * bonus along the chosen path is returned through impmatch */
 	double **imp;
 	double *impmatch;
+	/* if set: give up (return 0.0, sequences unchanged) once *cancel !=
+	 * cancel_ver, checked every 32 rows; for speculative refinement trials
+	 * that became stale.  Only without warp. */
+	const int *cancel;
+	int cancel_ver;
 } dp_profile_args;
 
 void dp_profile_args_default( dp_profile_args *a, const scoring *sc, double dyn[26][26] );

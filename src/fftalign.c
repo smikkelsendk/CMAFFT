@@ -791,6 +791,8 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 	pa.calledbyfulltreebase = -1;
 	pa.legacygapcost = fa->legacygapcost;
 	pa.gapchar = fa->gapchar ? fa->gapchar : '-';
+	pa.cancel = fa->cancel;
+	pa.cancel_ver = fa->cancel_ver;
 
 	for( i=0; i<count-1; i++ )
 	{
@@ -831,6 +833,7 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 		else
 			totalscore += dp_align_profile( ws, sc, &pa, tmpres1, tmpres2, eff1, eff2, clus1, clus2, alloclen );
 
+		if( cancelled( fa ) ) break;   /* the segment may be unaligned */
 		nlen = (int)strlen( tmpres1[0] );
 		if( totallen + nlen > alloclen )
 		{
@@ -1227,6 +1230,8 @@ double dp_falign_localhom( dp_workspace *ws, const scoring *sc, const dp_fft_arg
 	pa.sgap1 = sgap1; pa.sgap2 = sgap2; pa.egap1 = egap1; pa.egap2 = egap2;
 	pa.legacygapcost = fa->legacygapcost;
 	pa.gapchar = '-';
+	pa.cancel = fa->cancel;
+	pa.cancel_ver = fa->cancel_ver;
 
 	for( i=0; i<count-1; i++ )
 	{
@@ -1271,6 +1276,7 @@ double dp_falign_localhom( dp_workspace *ws, const scoring *sc, const dp_fft_arg
 		                                     imp, &impmatch, cut1[i], cut2[i], gapmap1, gapmap2 );
 		*totalimpmatch += impmatch;
 
+		if( cancelled( fa ) ) break;   /* the segment may be unaligned */
 		nlen = (int)strlen( tmpres1[0] );
 		if( totallen + nlen > alloclen )
 		{
