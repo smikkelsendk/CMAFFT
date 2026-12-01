@@ -121,7 +121,7 @@ bisected over small commits), so testing has two levels:
 | M5 | `parttree` | ✅ +2 (66 cases, the whole corpus) |
 | M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | ✅ threads (output independent of the thread count) + first kernel work; see M6 result |
 | M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
-| M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ items 1-3 (`--auto` >= 20000 / `--large`, `--retree 0`, `--treeout`, `--aamatrix`; 85 regression cases, fuzz sets m8large/m8retree/m8treeout/m8aamatrix); item 4 and the gate open |
+| M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ all items; gate passed (96 regression cases, BAliBASE realcheck, 2000-case fuzz of 10 sets); see "M8 result" |
 | M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | identical on all real inputs |
 
 Inside each milestone, modules are checked first against the per-stage traces
@@ -488,6 +488,40 @@ per run), so FFT-NS-2's 2x is partly start-up.  The slow modes are the
 honest single-thread comparison: 1.06-1.26x, i.e. the kernels are about
 upstream's speed; threads give ~4x.  HomFam timings (large N) not taken
 yet.
+
+### M8 result
+
+All the planned missing options are ported, identical to upstream:
+
+| option | how |
+|---|---|
+| `--large` / `--memsavetree`, `--auto` on 20000-199999 sequences | compact guide tree (`kmer_nearest`, `guide_tree_compact`, `msa_nearest`) |
+| `--retree 0` | `noalign` in progressive/tbfast; the input is written unaligned |
+| `--treeout` | `guide_tree_newick` (last tree wins), written as `<infile>.tree` |
+| `--aamatrix` | `matrix_user` (loadaamtx with fgets/feof semantics) |
+| `--add` with L/G/E-INS(-i) | tbfast's nadd path in `tbfast.c` (shares `add_merge_plan` with disttbfast) |
+| `--addfragments/--addfull/--addlong` with `--localpair` | addsingle without `-d`: all-pairs distances, full constraint table (`lh_full_*`) |
+| same with `--6merpair` (and `--auto` on large fragment inputs) | `kmer_distance_add` (existing rows only) |
+| `--mapout` / `--mapoutfile` | `deletemap_text` in cli.c, written as `<addfile>.map` |
+
+Still refused: `--compactmapout`, `--10merpair` with fragments, and the
+options listed in HANDOVER.md.
+
+Upstream quirks kept: with the full constraint table (`--addfragments
+--localpair`) `fillimp` still swaps block coordinates when `orinum1 >
+orinum2`, although the full table is already oriented; struct copies of
+the list heads share the rest of each list.
+
+Gate (2026-12-01): `make gate` passed (96 regression cases, unit tests,
+random cases, all 386 x 7 BAliBASE runs at `--thread 0` and `4`), and a
+2000-case fuzz (seed 8) of m8large, m8retree, m8treeout, m8aamatrix,
+m8addpair, m8fragpair, m8mapout, m4add, m4frag, m4any is identical.  The
+first gate run found 6 failures with `--anysymbol --keeplength`: a
+use-after-free in `anysymbol_restore` (pre-existing since M4).  A valgrind
+sweep (`CMAFFT=` wrapper running `valgrind --error-exitcode=99`, every
+fuzz set, small inputs) then found a one-element heap overflow in
+`add_restorecommongaps`, inherited from upstream's `restorecommongaps`;
+both are fixed (417c299), output unchanged.
 
 ### Lessons for M2+
 

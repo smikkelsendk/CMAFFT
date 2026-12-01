@@ -1,4 +1,4 @@
-# Handover note (2026-12-01, M8 items 1-3 done)
+# Handover note (2026-12-01, M8 done, next M9)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -50,7 +50,7 @@ modes are out of scope. The user is fine with C (no C++).
   git-ignored `bench/`; all 2702 BAliBASE x mode x thread runs identical.
   Speed baseline in "M7 result" in PLAN.md.  Testing is now two-level
   (`make quick` / `make gate`), see "Testing levels" in PLAN.md.
-- **M8 in progress** (local commits, gate not yet run):
+- **M8 done** (gate passed, see "M8 result" in PLAN.md):
   `--large`/`--memsavetree` and `--auto` on 20000-199999 sequences
   (compact guide tree: `kmer_nearest`, `guide_tree_compact`,
   `msa_nearest`; HomFam 21k-50k families identical); `--retree 0`
@@ -58,21 +58,23 @@ modes are out of scope. The user is fine with C (no C++).
   `--treeout` (`guide_tree_newick`, last tree wins, as `infile.tree`);
   `--aamatrix` (`matrix_user`, a port of loadaamtx with stdio's
   fgets/feof semantics; `X` is not removed before pairwise alignment
-  with a user matrix, as upstream's `nblosum > 0` test).
+  with a user matrix, as upstream's `nblosum > 0` test); `--add` with
+  L/G/E-INS (tbfast nadd path, `add_merge_plan` shared with
+  progressive.c); `--addfragments/--addfull/--addlong` with `--localpair`
+  (addsingle without `-d`: full constraint table, `lh_full_*` in
+  localhom.c) and `--6merpair` (`kmer_distance_add`); `--mapout` /
+  `--mapoutfile` (`deletemap_text` in cli.c, `<addfile>.map`).
 - Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
   option"): `--fastaparttree`, `--memsave`, `--merge`, `--seed`, `--text`,
-  `--weighti`, `--unalignlevel/--allowshift`, `--add` with L/G/E-INS,
-  `--addfragments` with `--localpair`/`--6merpair`,
-  `--addtotop/--addtoroot/--addprofile/--mapout`, `--auto` on >= 200000
+  `--weighti`, `--unalignlevel/--allowshift`, `--10merpair` with
+  fragments, `--addtotop/--addtoroot/--addprofile/--compactmapout`,
+  `--auto` on >= 200000
   sequences, `--large` with the pair options, `--parttree` or `--add`,
   `--treeout` with `--parttree` or `--addfragments`.  Still
   single-threaded: `addsingle` (`--addfragments` etc. after the pairwise
   stage), `parttree`, `direction`, the `--add` tree.
-- `make test-all` and `make test` both run all corpus cases (85 now)
+- `make test-all` and `make test` both run all corpus cases (96 now)
   (`tests/supported_cases` is the name regex).
-- `--retree 0` (tree output mode upstream: disttbfast `-T`) gives different
-  output from upstream for FFT-NS; it is not refused yet.  Found in M5, not
-  fixed.
 
 ## Local environment (not in git)
 
@@ -181,9 +183,8 @@ The transplant phase used for M1 (copying upstream into `src/`, unifdef,
 
 ## Uncommitted work
 
-None.  M8 items 1-3 are local commits (65b8ed2, 5625064, b91612c, 7ff3ea9);
-the M8 gate (`make gate` + 2000-case fuzz of m8large, m8retree,
-m8treeout, m8aamatrix) runs once item 4 is done.
+None.  M8 is committed locally (last: 417c299 + this docs commit); not
+pushed.
 
 ## Pitfalls from M5
 
@@ -214,6 +215,15 @@ m8treeout, m8aamatrix) runs once item 4 is done.
   pattern that is in the same command line.
 - Fuzz sets must avoid refused combinations (e.g. `--large` with the pair
   options), or every hit is a false DIFF.
+- Memory bugs show up as rare, input-dependent failures (a use-after-free
+  in `anysymbol_restore` survived since M4: 6 of 18000 fuzz cases).
+  libasan is not installed; use valgrind through the fuzz:
+  `CMAFFT=wrapper.sh` where the wrapper runs `valgrind -q
+  --error-exitcode=99 build/cmafft "$@"`, with `--max-size 4000`.
+- Upstream itself has heap overflows (`restorecommongaps`: buffers of
+  `alloclen`, one short); give the port enough room, keep the contents.
+- Side files (`.tree`, `.map`) are compared by `run_tests.sh` (collected
+  into `<case>.tree`) and by `fuzz_compare.py` (appended to stdout).
 
 ## Pitfalls from M6
 
@@ -229,17 +239,9 @@ m8treeout, m8aamatrix) runs once item 4 is done.
 
 ## Next
 
-**M8 (decided with the user, 2026-12-01): the missing options, in this
-order**, as one set: `make quick` per feature and a local commit, one
-`make gate` + 2000-case fuzz at the end.
+M8 is done (all four items, gate passed 2026-12-01).
 
-1. ✅ `--auto` on 20000-199999 sequences, `--large`/`--memsavetree`.
-2. ✅ `--retree 0`.
-3. ✅ `--treeout`, `--aamatrix`.
-4. **next:** `--add` with L/G/E-INS (tbfast `nadd`), `--addfragments` with
-   `--localpair`/`--6merpair` (addsingle without `-d`), `--mapout`.
-
-**M9, after M8:** performance against the M7 baseline: A__align's DP loop
+**M9, next:** performance against the M7 baseline: A__align's DP loop
 (`dp_align_profile`, ~45% of FFT-NS-i) and `match_calc` (~40%) dominate
 refinement; the DP loop is latency-bound on the horizontal chain (a
 two-pass split was slower).  Refinement speedup from threads is limited by
