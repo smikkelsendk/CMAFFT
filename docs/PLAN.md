@@ -93,9 +93,9 @@ Rules:
 | M0 | foundation: oracle, corpus, coverage, stage traces | ✅ done |
 | M1 | `seqio` + `scoring` + `kmer` + `tree` + `dpalign` + `fftalign` + `msalign` + `progressive` → FFT-NS-1/2, NW-NS | ✅ 29 cases; no upstream code left in `src/` |
 | M2 | `refine` → FFT-NS-i, NW-NS-i | ✅ +6 (35 cases) |
-| M3 | `pairwise` + `tbfast` path → L/G/E-INS-1/i | +16 |
-| M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | +12 |
-| M5 | `parttree` | +2 |
+| M3 | `pairwise` + `tbfast` path → L/G/E-INS-1/i | ✅ +16 (51 cases) |
+| M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | ✅ +13 (64 cases) |
+| M5 | `parttree` | ✅ +2 (66 cases, the whole corpus) |
 | M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | all, faster |
 
 Inside each milestone, modules are checked first against the per-stage traces
@@ -177,6 +177,164 @@ branch weights.  Not caught by either: the `minimumweight` floor (weights
 which adds nothing because the gap row of the score matrix is zero for all
 built-in models (kept anyway, as upstream).  No separate differential unit test was written for M2; the
 end-to-end oracle covers the same ground.
+
+### M3 result
+
+L-INS-1/i, G-INS-1/i and E-INS-1/i (`--localpair`, `--globalpair`,
+`--genafpair`, with or without `--maxiterate`) run in-process:
+
+| module | replaces (upstream) |
+|---|---|
+| `pairwise.c` | `pairlocalalign()` as called by tbfast (all pairs, `score2dist`, X removal), `L__align11`, `L__align11_noalign`, `genL__align11`, `G__align11_noalign` (`G__align11` is `dp_align11`) |
+| `localhom.c` | `LocalHom` lists: `putlocalhom2`, `calcimportance_half`, `fillimp` + `movereg(_swap)`, `fastshrinklocalhom_half` / `msshrinklocalhom_fast_half`, the hat3 text round trip (`%7.5f`, `readlocalhomtable2_half`) |
+| `tbfast.c` | `tbfast` main + `treebase()` for constraint 2, alg 'A' |
+| `dpalign.c` | gained the constrained `A__align` (impmtx added to the match scores, `Atracking_localhom`) and `partA__align` (`dp_align_profile_part`) |
+| `fftalign.c` | gained `Falign_localhom` (segment mode, `commongappick_record` gap maps) |
+| `refine.c` | gained the constrained `TreeDependentIteration` (`counteff_simple` before `treeCnv` clamps lengths, constraint bonus in `mscore`/`tscore`, one segment) |
+| `halfmtx.c` | gained the hat2 text round trip (`%#6.3f` written, read back six characters at a time) |
+
+`cli.c` builds tbfast's argument vector as the script does
+(`_ <pairlocalalign options> _ -+ $iterate <tbfast options>`) and parses
+each part with its own parser; dvtditr gets `-l $weighti`.  New options:
+`--lop --lep --lexp --LOP --LEXP --gop --gep --gexp`.
+
+Upstream quirks kept on purpose (see comments in the code):
+- The constraint matrix (`impmtx` in Salignmm.c and partSalignmm.c) is a
+  persistent buffer; only `lgth1 x lgth2` is cleared per call, and row
+  `lgth1` (left over from earlier calls) is added to the last DP row when
+  terminal gaps are scored.  That row's values are never compared, so this
+  cannot change the output (a mutant that clears it passes everything);
+  `lh_impmtx` keeps upstream's buffer behaviour anyway.
+- dvtditr sees the distances and blocks only through the hat2/hat3 text
+  files (3 and 5 decimals); tbfast itself uses the unrounded values.
+- `partA__align` has no extension penalty and uses `>` where `A__align`
+  uses `>=`.
+- dvtditr passes a single sequence through (FFT-NS-i's dndpre refuses it).
+
+Verification: 51/51 regression cases; 2300 random `m3` cases (M1 options,
+pairwise gap options, a forced `--localpair/--globalpair/--genafpair` with
+0/2/16/1000 iterations) identical; 1/2 sequences, all-gap sequences, X
+residues, and a 2-residue sequence among 600-residue ones (G-INS distances
+wider than the hat2 field) checked by hand.
+
+Mutation checks (8 mutants; regression cases, and 300 random `m3` cases for
+four of them):
+- caught by the regression cases: hat2 read back unrounded (2 cases),
+  `importance` used instead of the average with `rimportance` (12),
+  `swap` of the constraint direction ignored (15), `>=` instead of `>` in
+  `partA__align` (1).
+- not caught by either: the stale `impmtx` row (see above, cannot change
+  the output), the hat3 `opt` value (`( opt + 0.00 ) / 5.8 * 600`) not
+  recomputed, and the `minimumweight` floor in `counteff_simple`.
+- the 0.001 clamp of branch lengths in the constraint weights is caught
+  only by the fuzz (1 of 300 cases).
+
+### M4 result
+
+`--auto`, `--anysymbol`/`--preservecase`, `--adjustdirection(accurately)`,
+`--add` (with `--keeplength`, `--maxiterate`) and `--addfragments` /
+`--addfull` / `--addlong` (with `--keeplength`) run in-process:
+
+| module | replaces (upstream) |
+|---|---|
+| `alphabet.c` | `replaceu`, `restoreu` (titles carry `_os_<i>_oe_` while aligning, which shortens long titles exactly as upstream; `restoreu -Y` takes the keeplength deletions) |
+| `direction.c` | `makedirectionlist` (alg `m`, mode `a`: shared 6-mers, or local DP scores with `-d`; contrast order with libc `qsort` and upstream's `int` comparator), `setdirection` |
+| `add.c` | `addfunctions.c` for `--add`: `findcommongaps`, `restorecommongaps`, `findnewgaps`, `insertnewgaps` + `profilealignment`, `recordoriginalgaps`, `deletenewinsertions_whole`, `restoreoriginalgaps` |
+| `addsingle.c` | `addsingle` (multidist `-d`): `addonetip`, the per-sequence `treebase` with `fastshrinklocalhom_one` / `dontcalcimportance_firstone`, the gap lists (`makenewgaplist`, `gaplist2alnx`, `insertgapsbyotherfragments_compact`, ...), `smoothing1/2`, `dorealignment_tree` + `profilealignment2`, `deletenewinsertions_whole_eq` |
+| `pairwise.c` | gained `pairlocalalign -Y` (existing x added pairs only) |
+| `progressive.c` | gained `nadd` (`mergeoralign`: merges inside the existing alignment are skipped, new columns are written as `=` and inserted into all aligned sequences) |
+| `refine.c` | gained dvtditr `-K nadd` (branches that split the existing alignment are skipped) and `-B` (one segment); dndpre `-Z` |
+| `halfmtx.c`, `localhom.c` | the `hat2n` (`WriteHat2_part_pointer`) and `hat3` (`readlocalhomtable_one`) text round trips |
+| `cli.c` | `--auto` (countlen and thresholds, placed before the strategy-dependent settings as in the script), `--add*` file handling, the fragment rules of the script, the dndpre / pairlocalalign / addsingle argument vectors |
+
+Upstream details kept on purpose:
+- `newgapstr` is a global upstream, so the gap character `=` also applies
+  to the 1x1 aligner inside Falign; `--leavegappyregion` (global
+  `legacygapcost`) also applies inside `profilealignment(2)`.
+- A__align's buffers are shared between the merges and `profilealignment`
+  (one workspace), as upstream's statics are.
+- `dorealignment_tree` sorts with libc `qsort` (not stable), as upstream.
+
+Not supported (cli.c refuses): `--add` with L/G/E-INS (tbfast `nadd`),
+`--addfragments` with `--localpair` or `--6merpair` (addsingle without
+`-d`), `--addtotop/--addtoroot`, `--addprofile`, `--mapout`, `--auto` on
+>= 20000 sequences.
+
+Verification: 64/64 regression cases; random cases identical: `m4frag`
+1500, `m4add` 1000, `m4dir` 500, `m4any` 500, `m4auto` 300 (new option
+sets in `fuzz_compare.py`: generated base alignments with gap runs and
+all-gap columns, add files with fragments and empty lines, reverse
+complements, unusual symbols, long titles), plus `m1` 500, `m2` 300,
+`m3` 300; >100 sequences for `--adjustdirectionaccurately` by hand.
+
+Mutation checks (12 mutants, the 13 M4 regression cases): caught are the
+`=` marking in `profilealignment`, the contrast-order comparator, the
+hat2n rounding, `smoothing2`, and the `_os_` prefix length.  Equivalent:
+pass 1 of `mergeoralign` (pass 2 sets the same values for single added
+sequences).  Not caught by the regression cases but by 300 random
+`m4frag` cases: the `qsort` comparator in `dorealignment_tree` (51
+differences), the negative branch length clamp of the add tree (3), the
+length condition in `addonetip` (18), the hat3 `%7.5f` rounding (2), the
+importance factor 0.5 (157).  `--leavegappyregion` inside
+`profilealignment` was found by the `m4frag` fuzz (a real porting bug);
+300 `m4add` cases do not reach it.
+
+### M5 result
+
+`--parttree`, `--dpparttree` (with `--partsize`, `--groupsize`, `--retree`)
+run in-process:
+
+| module | replaces (upstream) |
+|---|---|
+| `parttree.c` | `splittbfast` main, `splitseq_mq` (recursive split: representatives, their UPGMA tree, assignment to the nearest one), `pairalign`, `alignparaphiles`, the 6-tuple self scores and distances (`localcommonsextet_p` with its memo), DP distances (`-U`, `G__align11_noalign` with `n_disLN`, -1200/-60), distances from the previous pass's alignment (`-Z`, `naivepairscore11`), group titles (`-s`) |
+| `pairwise.c` | gained `pairwise_global_score` / `pairwise_ws_new_matrix` (G__align11_noalign with any matrix) |
+| `alphabet.c` | `restoreu` now finds the original record from the `_os_<i>_oe_` number (splittbfast's output can be reordered with `--reorder`), and checks the first 10 title characters as upstream |
+| `seqio.c` | `seqset_guess_type` (the type detection of `seqset_parse_input`, used per pass) |
+| `cli.c` | the splittbfast argument vector and parser, one run per pass (`cycle` passes; the second and third read the previous output afresh, as `pre` → `infile`), the script's parttree rules (`--add` impossible, `--maxiterate` > 1 impossible, `--retree 0` resets `--maxiterate`, `--dpparttree`/`--groupsize` force one pass, output order from splittbfast) |
+
+Upstream details kept on purpose:
+- `rand()` is never seeded in splittbfast, so every run draws from glibc's
+  initial state.  `parttree.c` carries a copy of glibc's TYPE_3 generator
+  seeded with 1 (checked against libc `rand()` for 5M draws), one per pass,
+  since each pass is a new process upstream.
+- libc `qsort` with upstream's comparators (`dcompare` ties are possible
+  for identical sequences).
+- The switch to the linear-memory aligner (`len > 10000`) stays on for the
+  rest of the pass; A__align is called without profile reuse
+  (`calledbyfulltreebase = -1`).
+- `shimon` (an identity hint) reads `pointt[orilen-6]`, which can lie past
+  the tuple list when residues were skipped (reads the calloc'ed zeros).
+- Group titles are cut to 255 characters (`tmpname[B-1]`); f2cl cuts them
+  to 254 except when the script skips f2cl (FASTA with `--linelength -1`).
+- `--maxiterate 1` fails upstream (dvtditr finds no hat2); cmafft exits 1
+  as well.
+
+Not supported: `--fastaparttree` (needs fasta34), `--treeout`,
+`--memsave` (upstream passes `-M -B` to splittbfast, whose parser stops at
+`-B` and then, from reading the source, ignores the rest including `-i`), `--outnum`.
+
+Verification: 66/66 regression cases (the whole corpus); 2250 random `m5`
+cases identical on the final code (1300 earlier ones found the `restoreu`
+order and the title length bugs) (new option set: M1 options, `--partsize 1/3/5/10`,
+`--groupsize 1/2/3/10`, `--anysymbol`, `--adjustdirection`,
+`--maxiterate 1`, `--retree 0`, `--reorder`; inputs with up to 250
+sequences, duplicated sequences and 255-character titles); edge inputs by
+hand: all-identical sequences (`alignparaphiles`), sequences with < 6
+residues or < 6 known residues, a single sequence, 12 kb DNA (memsave),
+runs of `n`/`X`; 3000 proteins x 300 aa with both modes.  Line coverage of
+`parttree.c` over these: 98%, everything except error exits.
+
+Mutation checks (10 mutants; the 2 regression cases and 150 random `m5`
+cases): caught are no random picks (2 / 46 differences), the 0.70
+threshold for dropping representatives (1 / 29), the DP extension
+penalty (1 / 10), the nucleotide length factors (16), the merge order of
+the two groups (4), the identity shortcut in the assignment (1),
+`alignparaphiles` (1).  Equivalent: recomputing the distances when the
+representative is the parent's (`qinoya`).  Not caught: the `-Z` case
+that sets `maxdist` to 0 when the most distant sequence is identical to
+the representative (needs identical sequences aligned differently by pass
+1), and the length tie-break in `dcompare` (needs equal distances and self
+scores with different lengths).
 
 ### Lessons for M2+
 

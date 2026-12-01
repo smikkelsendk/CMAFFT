@@ -19,8 +19,7 @@ static void *xmalloc( size_t n )
 	return p;
 }
 
-/* Split FASTA text into records; sequences keep every byte except LF. */
-static int seqset_parse_raw( seqset *s, const char *text, size_t len )
+int seqset_parse_raw( seqset *s, const char *text, size_t len )
 {
 	size_t i, cap = 16;
 	int prev = '\n';
@@ -78,6 +77,32 @@ static int seqset_parse_raw( seqset *s, const char *text, size_t len )
 	return 0;
 }
 
+/* charfilter() in io.c */
+static int charfilter( char *s )
+{
+	char *r = s;
+	for( ; *s; s++ )
+	{
+		if( *s == '=' || *s == '<' || *s == '>' )
+		{
+			fprintf( stderr, "\nCharacters '= < >' can be used only in the title lines in the --anysymbol or --text mode.\n\n" );
+			return -1;
+		}
+		if( *s != 0x0a && *s != 0x20 && *s != 0x0d ) *r++ = *s;
+	}
+	*r = 0;
+	return 0;
+}
+
+int seqset_parse_casepreserve( seqset *orig, const char *text, size_t len )
+{
+	int i;
+	if( seqset_parse_raw( orig, text, len ) ) return -1;
+	for( i=0; i<orig->n; i++ )
+		if( charfilter( orig->seq[i] ) ) return -1;
+	return 0;
+}
+
 static void count_atgc( const char *s, int *natgc, int *nchar )
 {
 	*natgc = *nchar = 0;
@@ -90,6 +115,19 @@ static void count_atgc( const char *s, int *natgc, int *nchar )
 			if( c == 'a' || c == 't' || c == 'g' || c == 'c' || c == 'u' || c == 'n' ) (*natgc)++;
 		}
 	}
+}
+
+char seqset_guess_type( const seqset *s )
+{
+	int i, atgc = 0, total = 0, a, t;
+	for( i=0; i<s->n; i++ )
+	{
+		if( total >= 1000000 ) continue;
+		count_atgc( s->seq[i], &a, &t );
+		atgc += a;
+		total += t;
+	}
+	return ( (double)atgc / total > 0.75 ) ? 'd' : 'p';
 }
 
 int seqset_parse_input( seqset *s, const char *text, size_t len, char *seqtype )
@@ -111,18 +149,7 @@ int seqset_parse_input( seqset *s, const char *text, size_t len, char *seqtype )
 		q[n] = 0;
 	}
 
-	if( *seqtype == 0 )
-	{
-		int atgc = 0, total = 0, a, t;
-		for( i=0; i<s->n; i++ )
-		{
-			if( total >= 1000000 ) continue;
-			count_atgc( s->seq[i], &a, &t );
-			atgc += a;
-			total += t;
-		}
-		*seqtype = ( (double)atgc / total > 0.75 ) ? 'd' : 'p';
-	}
+	if( *seqtype == 0 ) *seqtype = seqset_guess_type( s );
 
 	for( i=0; i<s->n; i++ )
 	{

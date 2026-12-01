@@ -26,16 +26,26 @@ typedef struct {
 	const int *order;      /* output order (NULL = input order) */
 } out_options;
 
-/* Parse FASTA text the way f2cl does (case preserved; blanks and CR/LF in
- * sequence lines removed).  Returns 0 on success. */
-int seqset_parse_casepreserve( seqset *s, const char *text, size_t len );
 void seqset_free( seqset *s );
+
+/* Split FASTA text into records (titles cut to 254 characters); sequences
+ * keep every byte except LF. */
+int seqset_parse_raw( seqset *s, const char *text, size_t len );
+
+/* Read FASTA the way readData_pointer_casepreserve does (replaceu,
+ * restoreu, setdirection): titles <= 254 characters; LF, CR and blank
+ * removed from sequence lines, case kept; '=', '<', '>' in a sequence are
+ * an error (-1). */
+int seqset_parse_casepreserve( seqset *s, const char *text, size_t len );
 
 /* Parse aligner input the way the upstream stages do (readData_pointer):
  * keep letters, '-', '*' and '.', map '*' to '-', and upper-case protein /
  * lower-case nucleotide sequences.  *seqtype is 'd', 'p', or 0 to detect it
  * (more than 75% ACGTUN among letters => nucleotide). */
 int seqset_parse_input( seqset *s, const char *text, size_t len, char *seqtype );
+
+/* The sequence type detection of seqset_parse_input ('d' or 'p'). */
+char seqset_guess_type( const seqset *s );
 
 /* Write an alignment in one of MAFFT's output formats. */
 void write_alignment( FILE *fp, const seqset *s, const out_options *o );

@@ -41,6 +41,12 @@ typedef struct {
 	 * same first group (progressive steps along a chain) */
 	int firstmem, calledbyfulltreebase, allow_reuse;
 	int cache_ok;           /* 0 if the matrix varies per merge */
+	/* pairwise constraints (A__align with constraint != 0): bonus matrix
+	 * added to the match scores, imp[i][j] for column i of group 1 and
+	 * column j of group 2 (rows up to lgth1 are read, as upstream); the
+	 * bonus along the chosen path is returned through impmatch */
+	double **imp;
+	double *impmatch;
 } dp_profile_args;
 
 void dp_profile_args_default( dp_profile_args *a, const scoring *sc, double dyn[26][26] );
@@ -62,6 +68,7 @@ typedef struct {
 	int kobetsubunkatsu;    /* no FFT: cut at the given segment centres (dvtditr) */
 	int fftkeika;
 	int memsave;            /* segments with the linear-memory aligner (alg 'M') */
+	char gapchar;           /* gap written by the aligner ('=' for --add); 0 = '-' */
 } dp_fft_args;
 
 /* FFT-anchored group alignment (MAFFT's Falign, algorithm 'A').  *fftlog
@@ -69,6 +76,15 @@ typedef struct {
 double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
                   char **seq1, char **seq2, double *eff1, double *eff2,
                   int clus1, int clus2, int alloclen, int *fftlog );
+
+/* FFT-anchored alignment with constraints (MAFFT's Falign_localhom, segment
+ * mode only): the groups are cut at conserved blocks and every segment is
+ * aligned with dp_align_profile_part; imp is the bonus matrix of the whole
+ * groups and *totalimpmatch receives the bonus along the result.  ws must
+ * not be shared with the other aligners (upstream keeps separate buffers). */
+double dp_falign_localhom( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
+                           char **seq1, char **seq2, double *eff1, double *eff2,
+                           int clus1, int clus2, int alloclen, double **imp, double *totalimpmatch );
 
 /* Linear-memory profile alignment (MAFFT's MSalignmm), used for very long
  * sequences.  Same arguments as dp_align_profile (reuse is not used). */
@@ -81,6 +97,17 @@ double dp_align_profile_memsave( const scoring *sc, const dp_profile_args *a, ch
 double dp_falign_long( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
                        char **seq1, char **seq2, double *eff1, double *eff2,
                        int clus1, int clus2, int alloclen, int *fftlog );
+
+/* Segment aligner of the constrained refinement (MAFFT's partA__align):
+ * profile alignment with terminal gaps scored, no extension penalty, and
+ * the bonus imp[start1+gapmap1[i]][start2+gapmap2[j]] (coordinates of the
+ * whole alignment) added to every cell.  Uses a->dyn, penalty, gapchar,
+ * legacygapcost and the terminal gap patterns.  The bonus along the path
+ * is returned through *impmatch. */
+double dp_align_profile_part( dp_workspace *ws, const scoring *sc, const dp_profile_args *a,
+                              char **seq1, char **seq2, double *eff1, double *eff2, int icyc, int jcyc, int alloclen,
+                              double **imp, double *impmatch, int start1, int start2,
+                              const int *gapmap1, const int *gapmap2 );
 
 /* Free a profile-cache entry produced through cpmxresult. */
 void dp_profile_cache_free( double **entry );

@@ -3,6 +3,7 @@
 #define CMAFFT_PROGRESSIVE_H
 
 #include "scoring.h"
+#include "add.h"
 
 typedef struct {
 	int nguidetree;     /* guide trees to build (FFT-NS-1: 1, FFT-NS-2: 2) */
@@ -13,14 +14,21 @@ typedef struct {
 	int outgap;         /* score terminal gaps (0 = MAFFT's default -O) */
 	int unweighted;     /* --unweight: all sequence weights 1.0 */
 	int legacygapcost;  /* --leavegappyregion */
+	int nadd;           /* --add: the last nadd sequences are added to the
+	                       alignment formed by the others (disttbfast -I) */
+	int keeplength;     /* --keeplength: columns that only the added
+	                       sequences fill are deleted again (-Y) */
 } progressive_opts;
 
 void progressive_opts_default( progressive_opts *o );
 
-/* Align nseq sequences (gaps in the input are removed).  On success returns
- * 0, sets *aln to nseq malloc'd aligned sequences and *order to the leaf
- * order of the last guide tree (NULL for a single sequence). */
+/* Align nseq sequences (gaps in the input are removed, except in the
+ * existing alignment with nadd > 0, whose all-gap columns are removed).
+ * On success returns 0, sets *aln to nseq malloc'd aligned sequences and
+ * *order to the leaf order of the last guide tree (NULL for a single
+ * sequence).  With keeplength, *deletelist (if not NULL) receives the
+ * residues deleted from each added sequence (see add.h). */
 int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, char **seq,
-                       char ***aln, int **order );
+                       char ***aln, int **order, add_gappos ***deletelist );
 
 #endif

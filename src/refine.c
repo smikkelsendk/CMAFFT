@@ -10,7 +10,9 @@
  *     improves;
  *   - treeOperation.c: branch weights of the unrooted tree (weight 4) and
  *     sequence weights for a branch.
- * Only the paths cmafft uses are ported (no constraints / localhom, no
+ * With pairwise constraints (L/G/E-INS-i) the branch realignment uses
+ * Falign_localhom / partA__align and the scores include the constraint
+ * bonus (part_imp_match_*).  Only the paths cmafft uses are ported (no
  * subalignments, single thread, utree, score_check 1).  Floating point
  * order and traversal orders follow upstream.
  *
@@ -57,6 +59,10 @@ void refine_opts_default( refine_opts *o )
 	o->unweighted = 0;
 	o->legacygapcost = 0;
 	o->nevermemsave = 0;
+	o->constraint = 0;
+	o->fastathreshold = 0.0;
+	o->nadd = 0;
+	o->bunkatsu = 1;
 }
 
 /* ---- dndpre ------------------------------------------------------------ */
@@ -71,6 +77,11 @@ static double hat2_round( double v )
 }
 
 double **refine_distance_matrix( const scoring *sc, int nseq, char **aln, int maxdist )
+{
+	return refine_distance_matrix_ex( sc, nseq, aln, maxdist, 0 );
+}
+
+double **refine_distance_matrix_ex( const scoring *sc, int nseq, char **aln, int maxdist, int naive )
 {
 	double **mtx = halfmtx_alloc( nseq ), *selfscore = xcalloc( nseq, sizeof( double ) );
 	int i, j;
@@ -88,7 +99,7 @@ double **refine_distance_matrix( const scoring *sc, int nseq, char **aln, int ma
 			if( bunbo == 0.0 )
 				mtxv = maxdist;
 			else
-				mtxv = maxdist * ( 1.0 - sp_pairscore( sc, aln[i], aln[j], sc->penalty ) / bunbo );
+				mtxv = maxdist * ( 1.0 - sp_pairscore( sc, aln[i], aln[j], naive ? 0 : sc->penalty ) / bunbo );
 			if( mtxv < 0.0 )
 			{
 				fprintf( stderr, "WARNING: negative distance, mtxv = %f\n", mtxv );
@@ -437,6 +448,12 @@ typedef struct {
 	int alloclen;
 	dp_workspace *ws;
 	dp_fft_args fa;
+	/* constraints */
+	localhom **lh;
+	localhom ***shrink;
+	lh_impmtx imp;         /* partSalignmm.c's impmtx (persistent, as upstream) */
+	double *zeros;         /* kozo weights (unused, all 0) */
+	char (*skip)[2];       /* skipthisbranch, NULL if none */
 } refine_ctx;
 
 /* fastconjuction_noname */
@@ -460,7 +477,7 @@ static void tree_dependent_iteration( refine_ctx *c, int locnjob, char **aseq, c
 {
 	const rtree *t = c->t;
 	int i, l, k, iterate, ii, lin, ldf, length, clus1, clus2, s1, s2, identity, converged, oscillating;
-	double tscore = 0.0, mscore, cut = 0.0;
+	double tscore = 0.0, mscore, cut = 0.0, impmatch = 0.0;
 	double *effarr = xcalloc( locnjob, sizeof( double ) );
 	double *effarr1 = xcalloc( locnjob, sizeof( double ) );
 	double *effarr2 = xcalloc( locnjob, sizeof( double ) );
@@ -494,6 +511,11 @@ static void tree_dependent_iteration( refine_ctx *c, int locnjob, char **aseq, c
 				if( l == locnjob-2 ) k = 1;
 
 				fprintf( stderr, "STEP %03d-%03d-%d ", iterate+1, l+1, k );
+				if( c->skip && c->skip[l][k] )
+				{
+					fprintf( stderr, " skip.      \r" );
+					continue;
+				}
 
 				/* OneClusterAndTheOther_fast */
 				memset( pair, 0, locnjob );
@@ -517,7 +539,20 @@ static void tree_dependent_iteration( refine_ctx *c, int locnjob, char **aseq, c
 
 				mscore = sp_intergroup_score( c->sc, mseq1, mseq2, effarr1, effarr2, clus1, clus2, length );
 
-				dp_falign( c->ws, c->sc, &c->fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, c->alloclen, &intdum );
+				if( c->lh )
+				{
+					double oimpmatch = 0.0;
+					lh_shrink( memlist1, memlist2, c->lh, c->shrink );
+					lh_imp_reserve( &c->imp, length, length );
+					lh_fill_imp( c->imp.m, clus1, clus2, length, length, mseq1, mseq2, effarr1, effarr2,
+					             c->zeros, c->zeros, c->shrink, memlist1, memlist2, c->o->fastathreshold );
+					for( i=length-1; i>=0; i-- ) oimpmatch += c->imp.m[i][i];
+					mscore = oimpmatch + mscore;
+					dp_falign_localhom( c->ws, c->sc, &c->fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2,
+					                    c->alloclen, c->imp.m, &impmatch );
+				}
+				else
+					dp_falign( c->ws, c->sc, &c->fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, c->alloclen, &intdum );
 
 				identity = !strcmp( aseq[s1], bseq[s1] );
 				identity *= !strcmp( aseq[s2], bseq[s2] );
@@ -533,6 +568,7 @@ static void tree_dependent_iteration( refine_ctx *c, int locnjob, char **aseq, c
 				else
 				{
 					tscore = sp_intergroup_score( c->sc, mseq1, mseq2, effarr1, effarr2, clus1, clus2, length );
+					if( c->lh ) tscore = impmatch + tscore;
 					if( isnan( mscore ) ) fatal( "\n\nmscore became NaN" );
 					if( isnan( tscore ) ) fatal( "\n\ntscore became NaN" );
 					if( tscore > mscore - cut/100.0*mscore )
@@ -602,14 +638,46 @@ static void remove_common_gaps( int nseq, char **seq )
 	free( map );
 }
 
+/* counteff_simple (sequence weights for the constraints; negative branch
+ * lengths are used as they are) */
+static void counteff_simple( int nseq, const rtree *t, double *node )
+{
+	int i, j, s1, s2;
+	double total, *rootnode = xcalloc( nseq, sizeof( double ) ), *eff = xcalloc( nseq, sizeof( double ) );
+	for( i=0; i<nseq; i++ )
+	{
+		rootnode[i] = 0.0;
+		eff[i] = 1.0;
+	}
+	for( i=0; i<nseq-1; i++ )
+	{
+		for( j=0; ( s1 = t->topol[i][0][j] ) > -1; j++ )
+		{
+			rootnode[s1] += t->len[i][0] * eff[s1];
+			eff[s1] *= 0.5;
+		}
+		for( j=0; ( s2 = t->topol[i][1][j] ) > -1; j++ )
+		{
+			rootnode[s2] += t->len[i][1] * eff[s2];
+			eff[s2] *= 0.5;
+		}
+	}
+	for( i=0; i<nseq; i++ ) rootnode[i] += 0.001;   /* GETA3 */
+	total = 0.0;
+	for( i=0; i<nseq; i++ ) total += rootnode[i];
+	for( i=0; i<nseq; i++ ) node[i] = rootnode[i] / total;
+	free( rootnode );
+	free( eff );
+}
+
 void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char **aln, double **dist,
-                       char ***out, int **orderout )
+                       localhom **lh, char ***out, int **orderout )
 {
 	refine_ctx c;
 	rtree t;
 	wtree w;
 	guide_step *steps;
-	int i, j, iseg, nseg, nlenmax, *anchors, *order;
+	int i, j, k, iseg, nseg, nlenmax, *anchors, *order;
 	char **seq_g, **seq, **bseq, **res_g;
 
 	memset( &c, 0, sizeof c );
@@ -632,7 +700,8 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 	c.fa.legacygapcost = o->legacygapcost;
 	c.fa.kobetsubunkatsu = 1;
 	c.fa.fftkeika = 1;
-	if( nlenmax > 50000 && !o->nevermemsave )
+	if( o->constraint ) c.lh = lh;
+	if( nlenmax > 50000 && !o->nevermemsave && !c.lh )
 	{
 		fprintf( stderr, "\nnlenmax=%d, Switching to the memsave mode\n", nlenmax );
 		c.fa.memsave = 1;
@@ -667,6 +736,19 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 		for( r=t.topol[nseq-2][1]; *r!=-1; r++ ) order[j++] = *r;
 	}
 
+	if( c.lh )
+	{
+		/* TreeDependentIteration: weights for the constraints before
+		 * treeCnv clamps the branch lengths */
+		double *effarrforlocalhom = xcalloc( nseq, sizeof( double ) );
+		counteff_simple( nseq, &t, effarrforlocalhom );
+		lh_calc_importance( nseq, effarrforlocalhom, seq_g, c.lh, c.alloclen );
+		free( effarrforlocalhom );
+		c.shrink = xcalloc( nseq, sizeof( localhom ** ) );
+		for( i=0; i<nseq; i++ ) c.shrink[i] = xcalloc( nseq, sizeof( localhom * ) );
+		c.zeros = xcalloc( nseq, sizeof( double ) );
+	}
+
 	if( c.weight == 4 && nseq > 2 )
 	{
 		wtree_build( &w, &t );
@@ -674,9 +756,26 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 		c.w = &w;
 	}
 
+	if( o->nadd > 0 )
+	{
+		/* a branch is skipped if it would split the existing alignment
+		 * (overlapmember && !samemember with the first nseq-nadd) */
+		int norg = nseq - o->nadd;
+		c.skip = xcalloc( nseq, sizeof *c.skip );
+		for( j=0; j<nseq-1; j++ )
+			for( k=0; k<2; k++ )
+			{
+				const int *r;
+				int nref = 0, nmem = 0;
+				for( r=t.topol[j][k]; *r>-1; r++ ) { nmem++; if( *r < norg ) nref++; }
+				if( nref > 0 && !( nref == norg && nmem == norg ) ) c.skip[j][k] = 1;
+			}
+	}
+
 	fprintf( stderr, "\n" );
 	anchors = xcalloc( strlen( seq_g[0] ) + 3, sizeof( int ) );
-	nseg = search_anchors( sc, nseq, seq_g, anchors + 1 );
+	/* constraint or -B: one segment */
+	nseg = ( c.lh || !o->bunkatsu ) ? 0 : search_anchors( sc, nseq, seq_g, anchors + 1 );
 	anchors[0] = 0;
 	anchors[nseg+1] = (int)strlen( seq_g[0] );
 	nseg += 2;
@@ -700,7 +799,15 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 	}
 	fprintf( stderr, "done\n" );
 	dp_workspace_free( c.ws );
+	if( c.lh )
+	{
+		for( i=0; i<nseq; i++ ) free( c.shrink[i] );
+		free( c.shrink );
+		free( c.zeros );
+		lh_imp_free( &c.imp );
+	}
 
+	free( c.skip );
 	if( c.w ) wtree_free( &w, nseq );
 	rtree_free( &t );
 	free( steps );

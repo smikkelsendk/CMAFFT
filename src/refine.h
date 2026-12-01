@@ -9,6 +9,7 @@
 #define CMAFFT_REFINE_H
 
 #include "scoring.h"
+#include "localhom.h"
 
 typedef struct {
 	int niter;              /* -I: maximum number of iterations */
@@ -17,6 +18,11 @@ typedef struct {
 	int unweighted;         /* -u: all weights 1 */
 	int legacygapcost;      /* -L */
 	int nevermemsave;       /* -N */
+	int constraint;         /* -l: pairwise constraints (L/G/E-INS-i) */
+	double fastathreshold;  /* -l value, weight of the constraints */
+	int nadd;               /* -K: the last nadd sequences were added (--add);
+	                           branches that would split the others are skipped */
+	int bunkatsu;           /* 0 (-B): no conserved-block segments */
 } refine_opts;
 
 void refine_opts_default( refine_opts *o );
@@ -27,10 +33,15 @@ void refine_opts_default( refine_opts *o );
  * upper-triangular matrix (halfmtx.h). */
 double **refine_distance_matrix( const scoring *sc, int nseq, char **aln, int maxdist );
 
+/* The same with dndpre -Z (naive): pair scores without gap penalties. */
+double **refine_distance_matrix_ex( const scoring *sc, int nseq, char **aln, int maxdist, int naive );
+
 /* dvtditr: refine the alignment aln (nseq rows of equal length) along a
- * guide tree built from dist (consumed).  On return *out holds nseq
- * malloc'd rows and *order the leaf order of the guide tree. */
+ * guide tree built from dist (consumed).  With o->constraint, lh holds the
+ * pairwise blocks as dvtditr reads them from hat3 (its importances are
+ * recomputed here).  On return *out holds nseq malloc'd rows and *order
+ * the leaf order of the guide tree. */
 void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char **aln, double **dist,
-                       char ***out, int **order );
+                       localhom **lh, char ***out, int **order );
 
 #endif

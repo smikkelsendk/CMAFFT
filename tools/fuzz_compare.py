@@ -17,8 +17,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, "ref", "bin", "mafft")
-NEW = os.path.join(ROOT, "build", "cmafft")
-OUT = os.path.join(ROOT, "build", "fuzz")
+NEW = os.environ.get("CMAFFT", os.path.join(ROOT, "build", "cmafft"))
+OUT = os.environ.get("FUZZ_OUT", os.path.join(ROOT, "build", "fuzz"))
 TIMEOUT = 600
 
 AA = "ARNDCQEGHILKMFPSTWYV"
@@ -40,8 +40,40 @@ OPTION_SETS = {
 }
 # milestone 2: iterative refinement, combined with the M1 options
 OPTION_SETS["m2"] = OPTION_SETS["m1"]
+# milestone 3: L/G/E-INS-1/i, with the M1 options and the pairwise-stage gap parameters
+OPTION_SETS["m3"] = OPTION_SETS["m1"] + [
+    ["--lop", "-3.0"], ["--lep", "0.2"], ["--lexp", "-0.2"], ["--LOP", "-4.0"], ["--LEXP", "-0.1"],
+    ["--gop", "-1.0"], ["--gep", "0.3"], ["--gexp", "-0.05"],
+]
+# milestone 4: --adjustdirection*, --anysymbol/--preservecase, --auto (with M3 options)
+OPTION_SETS["m4dir"] = OPTION_SETS["m3"] + [["--localpair"], ["--globalpair"], ["--maxiterate", "2"],
+                                           ["--anysymbol"], ["--preservecase"]]
+OPTION_SETS["m4any"] = OPTION_SETS["m3"] + [["--localpair"], ["--genafpair"], ["--maxiterate", "2"],
+                                           ["--adjustdirection"]]
+OPTION_SETS["m4auto"] = OPTION_SETS["m3"] + [["--anysymbol"], ["--adjustdirection"]]
+# --add: options combined with adding sequences to an existing alignment
+OPTION_SETS["m4add"] = OPTION_SETS["m1"] + [["--keeplength"], ["--keeplength"], ["--anysymbol"],
+                                           ["--adjustdirection"], ["--retree", "1"],
+                                           ["--maxiterate", "2"], ["--maxiterate", "1000"]]
+# --addfragments / --addfull / --addlong (multipair); --6merpair would select
+# the ktuple variant, which cmafft does not support yet
+OPTION_SETS["m4frag"] = [x for x in OPTION_SETS["m1"] if x != ["--6merpair"]] + [
+    ["--keeplength"], ["--keeplength"], ["--anysymbol"], ["--adjustdirection"], ["--multipair"],
+    ["--lop", "-3.0"], ["--lexp", "-0.2"], ["--lep", "0.2"]]
+# milestone 5: --parttree / --dpparttree (splittbfast), with the M1 options
+OPTION_SETS["m5"] = OPTION_SETS["m1"] + [
+    ["--partsize", "3"], ["--partsize", "5"], ["--partsize", "10"], ["--partsize", "1"],
+    ["--groupsize", "2"], ["--groupsize", "3"], ["--groupsize", "10"], ["--groupsize", "1"],
+    ["--anysymbol"], ["--adjustdirection"], ["--maxiterate", "1"], ["--retree", "0"],
+    ["--inputorder"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m5": [["--parttree"], ["--parttree"], ["--dpparttree"]],
+    "m4dir": [["--adjustdirection"], ["--adjustdirectionaccurately"]],
+    "m4any": [["--anysymbol"], ["--preservecase"]],
+    "m4auto": [["--auto"]],
+    "m3": [[p] + it for p in ["--localpair", "--globalpair", "--genafpair"]
+           for it in [[], ["--maxiterate", "1000"], ["--maxiterate", "2"], ["--maxiterate", "16"]]],
     "m2": [["--maxiterate", "1000"], ["--maxiterate", "1000"], ["--maxiterate", "2"],
            ["--maxiterate", "1"], ["--maxiterate", "5"], ["--maxiterate", "20"]],
 }
@@ -66,12 +98,21 @@ def evolve(rng, alpha, nseq, length, sub, indel):
     return ["".join(s) for s in pool[:nseq]]
 
 
-def make_input(rng):
-    nuc = rng.random() < 0.4
+COMP = str.maketrans("ACGTUacgtuRYKMrykmBDHVbdhv", "TGCAAtgcaaYRMKyrmkVHDBvhdb")
+ODD = "BZJOU*.@#1$~xX?"
+
+
+def make_input(rng, optset="m1"):
+    nuc = rng.random() < (0.85 if optset == "m4dir" else 0.4)
     alpha = NT if nuc else AA
     nseq = rng.choice([2, 3, 4, 5, 8, 13, 20, 40, 75])
+    if optset == "m5":
+        nseq = rng.choice([2, 3, 5, 8, 20, 40, 75, 120, 250])
     length = rng.choice([5, 12, 40, 100, 300, 800] + ([2500] if nseq < 10 else []))
     seqs = evolve(rng, alpha, nseq, length, rng.uniform(0.02, 0.5), rng.uniform(0.0, 0.06))
+    if optset == "m5" and rng.random() < 0.3:  # identical sequences
+        for _ in range(rng.randint(1, nseq)):
+            seqs[rng.randrange(nseq)] = seqs[rng.randrange(nseq)]
     out = []
     for i, s in enumerate(seqs):
         if rng.random() < 0.1:
@@ -82,10 +123,53 @@ def make_input(rng):
             s = s[:3] + "N" + s[4:]
         if not nuc and rng.random() < 0.05:
             s = s[:3] + "X" + s[4:]
+        if optset.startswith("m4") and nuc and rng.random() < 0.3:  # reverse complement
+            s = s.translate(COMP)[::-1]
+            if rng.random() < 0.3:
+                s = s.replace("T", "U").replace("t", "u")
+        if optset in ("m4any", "m4auto") and rng.random() < 0.3:  # unusual symbols
+            s = "".join(rng.choice(ODD) if rng.random() < 0.03 else c for c in s)
         name = f"s{i} random title {rng.randint(0, 999)}"
+        if (optset.startswith("m4") or optset == "m5") and rng.random() < 0.05:
+            name = "long" * rng.randint(60, 70)
         width = rng.choice([60, 70, 1000])
         out.append(">" + name + "\n" + "\n".join(s[j:j + width] for j in range(0, len(s), width)) + "\n")
     return "".join(out)
+
+
+def make_add_input(rng):
+    """An existing alignment (equal lengths, gap runs, some all-gap columns)
+    and new unaligned sequences derived from the same root."""
+    nuc = rng.random() < 0.4
+    alpha = NT if nuc else AA
+    length = rng.choice([10, 40, 100, 300, 800])
+    root = [rng.choice(alpha) for _ in range(length)]
+    norg = rng.choice([1, 2, 3, 5, 10, 25])
+    nadd = rng.choice([1, 1, 2, 3, 6, 15])
+    sub, gap = rng.uniform(0.02, 0.4), rng.uniform(0.0, 0.3)
+    base = []
+    for i in range(norg):
+        row, inrun = [], False
+        for c in root:
+            inrun = rng.random() < (0.7 if inrun else gap / 4)
+            row.append("-" if inrun else (rng.choice(alpha) if rng.random() < sub else c))
+        base.append(row)
+    for _ in range(rng.randint(0, 3)):  # all-gap columns
+        k = rng.randrange(len(root) + 1)
+        for row in base:
+            row.insert(k, "-")
+    adds = evolve(rng, alpha, nadd, length, sub, rng.uniform(0.0, 0.08))
+    if rng.random() < 0.3:  # fragments
+        adds = [a[rng.randrange(len(a)):][:rng.randint(3, 60)] or a for a in adds]
+    width = rng.choice([60, 1000])
+
+    def fasta(name, s):
+        return ">" + name + "\n" + "\n".join(s[j:j + width] for j in range(0, len(s), width)) + "\n"
+    org = "".join(fasta(f"base{i} t", "".join(r)) for i, r in enumerate(base))
+    new = "".join(fasta(f"new{i}", a) for i, a in enumerate(adds))
+    if rng.random() < 0.2:
+        new = "\n" + new.replace("\n>", "\n\n>")  # empty lines are dropped
+    return org, new
 
 
 def run(cmd):
@@ -99,23 +183,37 @@ def run(cmd):
 def one(case):
     idx, seed, optset = case
     rng = random.Random(seed)
-    text = make_input(rng)
+    extra = []
+    if optset in ("m4add", "m4frag"):
+        text, addtext = make_add_input(rng)
+        addpath = os.path.join(OUT, f"{optset}_{seed}.add.fa")
+        with open(addpath, "w") as f:
+            f.write(addtext)
+        addopt = "--add" if optset == "m4add" else rng.choice(["--addfragments", "--addfull", "--addlong"])
+        extra = [addopt, addpath]
+    else:
+        text = make_input(rng, optset)
     opts = []
     for _ in range(rng.choice([0, 1, 1, 2, 3])):
         opts += rng.choice(OPTION_SETS[optset])
     if optset in FORCED:
         opts += rng.choice(FORCED[optset])
-    path = os.path.join(OUT, f"case{idx}.fa")
+    opts += extra
+    path = os.path.join(OUT, f"{optset}_{seed}.fa")   # unique across concurrent runs
     with open(path, "w") as f:
         f.write(text)
     ref = run([REF] + opts + [path])
     if ref[0] == "timeout":  # the oracle is too slow on this one; skip it
         os.remove(path)
+        if extra:
+            os.remove(extra[1])
         return idx, True, opts, path, "timeout", None
     new = run([NEW] + opts + [path])
     ok = ref == new
     if ok:
         os.remove(path)
+        if extra:
+            os.remove(extra[1])
     return idx, ok, opts, path, ref[0], new[0]
 
 

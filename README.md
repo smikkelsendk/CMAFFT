@@ -6,7 +6,7 @@ the shell-script driver, the helper programs, the temp files and the global stat
 
 New session? Start with [docs/HANDOVER.md](docs/HANDOVER.md).
 
-Status: **M2 done**: FFT-NS-1/2, NW-NS, FFT-NS-i and NW-NS-i, byte-identical to upstream MAFFT 7.526, no upstream code in `src/`. See [docs/PLAN.md](docs/PLAN.md).
+Status: **M5 done**: FFT-NS-1/2, NW-NS, FFT-NS-i, NW-NS-i, L-INS-1/i, G-INS-1/i, E-INS-1/i, `--auto`, `--add`/`--addfragments`/`--addlong`/`--addfull` (with `--keeplength`), `--adjustdirection(accurately)`, `--anysymbol`/`--preservecase` and `--parttree`/`--dpparttree`, byte-identical to upstream MAFFT 7.526, no upstream code in `src/`. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Setup
 
@@ -37,6 +37,6 @@ Derived from MAFFT, Copyright (c) 2009 Kazutaka Katoh, BSD license. See
 make            # builds build/cmafft
 make test       # regression cases of the finished milestones
 make unit       # differential tests against upstream's code (needs mafft-upstream/)
-make check      # all of the above plus 200 random comparisons
+make check      # all of the above plus 600 random comparisons
 build/cmafft --clustalout input.fa > out.aln
 ```

@@ -1,0 +1,37 @@
+/* tbfast: progressive alignment with pairwise constraints
+ * (L-INS-1/i, G-INS-1/i, E-INS-1/i).
+ *
+ * Replaces MAFFT's tbfast with its in-process pairlocalalign stage.
+ *
+ * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
+ */
+#ifndef CMAFFT_TBFAST_H
+#define CMAFFT_TBFAST_H
+
+#include "scoring.h"
+#include "pairwise.h"
+#include "localhom.h"
+
+typedef struct {
+	pairwise_opts pair;     /* the pairwise stage (between the '_' markers) */
+	int outgap;             /* score terminal gaps (0 with -O) */
+	int unweighted;         /* -u */
+	double sueff;           /* -X */
+	double minimumweight;   /* -W */
+	double fastathreshold;  /* -l (constraint weight); constraints off below 0.0001 */
+	int legacygapcost;      /* -L */
+	int outputhat23;        /* -+ N: N > 0 if dvtditr follows (keep its inputs) */
+} tbfast_opts;
+
+void tbfast_opts_default( tbfast_opts *o );
+
+/* Align the nseq (ungapped) sequences.  scpair is the scoring of the
+ * pairwise stage, sc that of the progressive stage.  On success returns 0
+ * and sets *aln (nseq malloc'd rows) and *order (leaf order of the guide
+ * tree).  With outputhat23, *hat2 receives the distances and *hat3 the
+ * constraint table as dvtditr would read them from the hat2/hat3 files;
+ * otherwise both are set to NULL. */
+int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc, int nseq, char **seq,
+                  char ***aln, int **order, double ***hat2, localhom ***hat3 );
+
+#endif

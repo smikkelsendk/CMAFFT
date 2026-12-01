@@ -6,7 +6,7 @@ SHELL   = /bin/bash
 
 CC      ?= gcc
 CFLAGS  ?= -O3
-MODULES = cli seqio scoring matrices kmer tree halfmtx spscore progressive dpalign fftalign msalign refine
+MODULES = cli seqio alphabet direction add scoring matrices kmer tree halfmtx spscore progressive dpalign fftalign msalign refine localhom pairwise tbfast addsingle parttree
 MYCFLAGS = -std=gnu99 -ffp-contract=off -Wall -Wextra $(CFLAGS)
 LDLIBS  = -lm -lpthread
 
@@ -59,11 +59,12 @@ $(BUILD)/unit/diff_scoring: tests/unit/diff_scoring.c $(UPOBJ) $(BUILD)/obj/scor
 unit: $(UNIT)
 	@for t in $(UNIT); do $$t 2>/dev/null | tail -1; [ $${PIPESTATUS[0]} = 0 ] || exit 1; done
 
-# everything: regression cases, differential tests, 200 random cases
+# everything: regression cases, differential tests, 300 random cases
 check: $(BUILD)/cmafft
 	$(MAKE) --no-print-directory test
 	$(MAKE) --no-print-directory unit
-	python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM && python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM --options m2
+	python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM && python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM --options m2 && python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM --options m3
+	for s in m4add m4frag m4dir m4any m4auto m5; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s || exit 1; done
 
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/cmafft

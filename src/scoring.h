@@ -75,4 +75,7 @@ void scoring_opts_default( scoring_opts *o );
  * Returns 0 on success, -1 on an invalid setting (message on stderr). */
 int scoring_init( scoring *s, const scoring_opts *o, int nseq, char **seq );
 
+/* seqcheck(): 0 if every residue is known, else -1 (message on stderr). */
+int scoring_check_alphabet( const scoring *sc, int nseq, char **seq );
+
 #endif

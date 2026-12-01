@@ -1,4 +1,4 @@
-# Handover note (2026-11-30, after M2)
+# Handover note (2026-11-30, after M5)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -22,14 +22,31 @@ modes are out of scope. The user is fine with C (no C++).
 - **M2 done**: FFT-NS-i / NW-NS-i (`--maxiterate N`, capped at 16).
   New modules `refine` (dndpre + dvtditr + TreeDependentIteration +
   treeOperation) and `spscore`; see "M2 result" in PLAN.md.
-- Not yet supported (cli.c refuses with "not supported (yet)"):
-  `--localpair/--globalpair/--genafpair`, `--auto`,
-  `--add*`, `--adjustdirection*`, `--anysymbol/--preservecase`, `--parttree`,
-  `--aamatrix`, `--treeout`, `--merge`, `--seed`, `--text`. `--thread` is
-  accepted but runs single-threaded (threading is M6).
-- `make test-all` therefore fails on the M3+ cases; `make test` runs the
-  35 supported cases (`tests/supported_cases` is the name regex; add a
-  milestone's cases there when it is done).
+- **M3 done**: L/G/E-INS-1/i (`--localpair/--globalpair/--genafpair`).
+  New modules `pairwise` (pairlocalalign), `localhom` (constraint
+  tables), `tbfast`; constrained paths added to `dpalign`, `fftalign`,
+  `refine`; see "M3 result" in PLAN.md.
+- **M4 done**: `--auto`, `--anysymbol/--preservecase`,
+  `--adjustdirection(accurately)`, `--add` (+ `--keeplength`,
+  `--maxiterate`), `--addfragments/--addfull/--addlong` (+ `--keeplength`).
+  New modules `alphabet` (replaceu/restoreu), `direction`
+  (makedirectionlist/setdirection), `add` (addfunctions.c), `addsingle`;
+  `nadd` paths added to `progressive`, `refine`, `pairwise`; see "M4
+  result" in PLAN.md.
+- **M5 done**: `--parttree`, `--dpparttree` (+ `--partsize`, `--groupsize`).
+  New module `parttree` (splittbfast); `restoreu` now maps records by their
+  `_os_<i>_oe_` number; see "M5 result" in PLAN.md.
+- Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
+  option"): `--fastaparttree`, `--memsave`, `--aamatrix`, `--treeout`, `--merge`, `--seed`, `--text`, `--weighti`,
+  `--unalignlevel/--allowshift`, `--retree 0` with the pair options, `--add`
+  with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`,
+  `--addtotop/--addtoroot/--addprofile/--mapout`, `--auto` on >= 20000
+  sequences.  `--thread` is accepted but runs single-threaded (M6).
+- `make test-all` and `make test` both run all 66 corpus cases now
+  (`tests/supported_cases` is the name regex).
+- `--retree 0` (tree output mode upstream: disttbfast `-T`) gives different
+  output from upstream for FFT-NS; it is not refused yet.  Found in M5, not
+  fixed.
 
 ## Local environment (not in git)
 
@@ -47,12 +64,15 @@ modes are out of scope. The user is fine with C (no C++).
 
 ## Verification (run before every commit)
 
-- `make check` = `make test` (35 cases vs `tests/expected/`) + `make unit`
+- `make check` = `make test` (64 cases vs `tests/expected/`) + `make unit`
   (differential tests in `tests/unit/`, linked against upstream objects) +
-  100 random `m1` and 100 random `m2` cases from `tools/fuzz_compare.py`.
+  100 random `m1`, `m2` and `m3` cases and 50 of each M4/M5 set (`m4add`,
+  `m4frag`, `m4dir`, `m4any`, `m4auto`, `m5`) from `tools/fuzz_compare.py`.
 - Bigger fuzz: `python3 -I tools/fuzz_compare.py -n 2000 -s <seed> --options m2`.
   Option pools are `OPTION_SETS[...]`; `FORCED[set]` adds one option group
-  to every case (m2: a `--maxiterate` value).  Add a set per milestone.
+  to every case (m2: a `--maxiterate` value; m3: a pair option and an
+  iteration count).  Add a set per milestone.  `CMAFFT=<binary>` and
+  `FUZZ_OUT=<dir>` let a second run (e.g. a mutant) go in parallel.
   Cases where the oracle exceeds 600 s are skipped (reported as SKIP);
   75 x 1200 aa with 16 iterations can take ~9 min.
 - Long-sequence (memsave, > 30 kb) path: generate ~4 x 33 kb DNA and compare
@@ -91,24 +111,62 @@ The transplant phase used for M1 (copying upstream into `src/`, unifdef,
 - `mltaln.h` defines a `rnd()` macro; upstream objects are built with
   `-Denablemultithread`, so tests must be too (TLS globals).
 
-## Next: M3, L-INS-i / G-INS-i / E-INS-i (and -1 variants)
+## Pitfalls from M3
 
-Cases: the `linsi*`, `ginsi*`, `einsi*`, `lins1*`, `gins1*` entries in
-`tests/cases.txt` (16).  Upstream pipeline (trace `linsi_p_small`):
-`tbfast` (which in this version also runs the pairwise local/global/genaf
-alignments itself, writing localhom tables) and then `dvtditr` with
-constraints (`-l $weighti`, `constraint = 2`, `bunkatsu = 0`).
+- Before porting a "stale buffer" quirk, check whether the stale values
+  can reach a comparison: upstream's `impmtx` row `lgth1` is read but only
+  feeds the last DP row, so it is harmless (see PLAN.md, M3 result).
+  Where state does matter (profile reuse, M1), give each upstream static
+  its own instance with the same growth rule.
+- Data that passes between stages through text files must go through the
+  same formatting (hat2 `%#6.3f` read 6 chars at a time, hat3 `%7.5f`).
+- tbfast's argv has two parsers (`_ ... _` is pairlocalalign's); the same
+  letter means different things in each (`-L`, `-O`, `-l`, `-u`).
 
-Notes from M2 that apply:
-- `refine.c` ported only the unconstrained dvtditr path (score_check 1, no
-  localhom, `alg 'A'`, `kobetsubunkatsu`).  The constrained path uses
-  `part_imp_match_init_strict` / `partA__align` (`partSalignmm.c`) and
-  `imp_match_out_sc`; extend `tree_dependent_iteration` with those rather
-  than writing a second loop.  With `-l` the anchors are not searched
-  (`!bunkatsu` -> one segment).
-- dvtditr's own option parser is `dvtditr_args_to_opts` in cli.c; check
-  which options tbfast/dvtditr get in the script (`$localparam`, `$algoptit`).
-- Start again with stage traces + coverage restricted to the M3 cases.
+## Pitfalls from M4
 
-After M3: M4 (`--auto`, `--add*`, `--adjustdirection*`, `--anysymbol`), M5
-(parttree), M6 (threads on per-thread `dp_workspace`, then performance).
+- Upstream globals that look local: `newgapstr` (the `=` gap of `--add`
+  merges) reaches every aligner called inside a merge, including the 1x1
+  aligner inside Falign; `legacygapcost` reaches `profilealignment`.  When
+  porting a function that calls an aligner, check which globals it reads.
+- `gcov` prints localized text ("Linjer kørt"); run it with `LC_ALL=C`.
+- `unifdef -k -x 2 -DSMALLMEMORY=1 ...` gives a readable copy of an
+  upstream file (`#if 0` blocks hide duplicate `case` labels).
+- Two fuzz runs used to share `build/fuzz/caseN.fa` and delete each other's
+  files; case files are now named after the option set and seed.
+
+## Uncommitted work
+
+M3, M4 and M5 are finished and verified (`make check` green, 2000/2000
+random m5 cases) but not committed; commit them first (one commit per
+milestone or one combined, the user's choice).  Benchmark: 3000 proteins x
+300 aa `--parttree` 52 s vs upstream 55 s, identical; `--dpparttree` on the
+same data and `--parttree` on 1500 x 1.2 kb DNA identical; `--dpparttree` on
+the DNA set was still running at the end of the session (not verified).
+
+## Pitfalls from M5
+
+- A stage that never seeds `rand()` still depends on it: splittbfast draws
+  from glibc's initial state.  Port the generator (see `parttree.c`), do
+  not call libc `rand()` (another module could consume numbers).
+- The script skips f2cl for FASTA with `--linelength -1` (it copies
+  `pre`), so anything f2cl would normalise (here: 255-character titles)
+  survives only in that case.
+- A stage's output order can differ from the input order (splittbfast
+  without `-x`); `restoreu` matches by the `_os_<i>_oe_` number, not by
+  position.
+- A coverage build (`-O0 --coverage`) of cmafft gives the same output as
+  `-O3` (checked on 200 m5 cases), so it can be used with the fuzz.
+
+## Next: M6
+
+Threads on per-thread `dp_workspace`, then performance.  Open follow-ups,
+if wanted: `--retree 0` (see State), `--treeout`;
+M4 follow-ups: `--add` with L/G/E-INS (tbfast `nadd`),
+`--addfragments` with `--localpair`/`--6merpair` (addsingle without `-d`),
+`--mapout`.  Unverified: upstream's switch to the memsave aligner
+(`alg = 'M'`) is global and stays on for the second guide tree of
+FFT-NS-2, while `progressive.c` resets it per tree; a 3 x 31 kb + 5 x 600
+test gave identical output, so it may not be observable.  Note for M6: upstream disables A__align profile reuse when
+`nthread > 0`, so threaded runs differ numerically from single-threaded
+ones; cmafft currently always runs as `--thread 0`.

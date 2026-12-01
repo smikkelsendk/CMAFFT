@@ -785,7 +785,7 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 	pa.firstmem = -1;
 	pa.calledbyfulltreebase = -1;
 	pa.legacygapcost = fa->legacygapcost;
-	pa.gapchar = '-';
+	pa.gapchar = fa->gapchar ? fa->gapchar : '-';
 
 	for( i=0; i<count-1; i++ )
 	{
@@ -821,7 +821,7 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 		if( fa->memsave )   /* alg 'M': even for two single sequences */
 			totalscore += dp_align_profile_memsave( sc, &pa, tmpres1, tmpres2, eff1, eff2, clus1, clus2, alloclen );
 		else if( clus1 == 1 && clus2 == 1 )
-			totalscore += dp_align11( ws, sc, fa->dyn, tmpres1[0], tmpres2[0], alloclen, headgp, tailgp, '-' );
+			totalscore += dp_align11( ws, sc, fa->dyn, tmpres1[0], tmpres2[0], alloclen, headgp, tailgp, pa.gapchar );
 		else
 			totalscore += dp_align_profile( ws, sc, &pa, tmpres1, tmpres2, eff1, eff2, clus1, clus2, alloclen );
 
@@ -1067,7 +1067,7 @@ double dp_falign_long( dp_workspace *ws, const scoring *sc, const dp_fft_args *f
 	dp_profile_args_default( &pa, sc, fa->dyn );
 	pa.sgap1 = sgap1; pa.sgap2 = sgap2; pa.egap1 = egap1; pa.egap2 = egap2;
 	pa.legacygapcost = fa->legacygapcost;
-	pa.gapchar = '-';
+	pa.gapchar = fa->gapchar ? fa->gapchar : '-';
 
 	for( i=0; i<count-1; i++ )
 	{
@@ -1122,5 +1122,167 @@ double dp_falign_long( dp_workspace *ws, const scoring *sc, const dp_fft_args *f
 	free( result1 ); free( result2 ); free( tmpres1 ); free( tmpres2 ); free( tmpseq1 ); free( tmpseq2 );
 	free( sgap1 ); free( egap1 ); free( sgap2 ); free( egap2 );
 	free( tmpptr1 ); free( tmpptr2 );
+	return totalscore;
+}
+
+/* commongappick_record: as commongappick, and map[new] = old column */
+static void commongappick_record( int nseq, char **seq, int *map )
+{
+	int i, j, count, len = (int)strlen( seq[0] );
+	for( i=0, count=0; i<=len; i++ )
+	{
+		for( j=0; j<nseq; j++ ) if( seq[j][i] != '-' ) break;
+		if( j != nseq )
+		{
+			for( j=0; j<nseq; j++ ) seq[j][count] = seq[j][i];
+			map[count] = i;
+			count++;
+		}
+	}
+}
+
+double dp_falign_localhom( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
+                           char **seq1, char **seq2, double *eff1, double *eff2,
+                           int clus1, int clus2, int alloclen, double **imp, double *totalimpmatch )
+{
+	struct fft_state *f;
+	int i, j, len1, len2, tmpint, count, totallen, nlen;
+	int *gapmap1, *gapmap2;
+	char **result1, **result2, **tmpres1, **tmpres2;
+	char *sgap1, *egap1, *sgap2, *egap2;
+	double totalscore, impmatch;
+	dp_profile_args pa;
+
+	if( !fa->kobetsubunkatsu ) { fprintf( stderr, "cmafft: constrained FFT alignment needs segments\n" ); exit( 1 ); }
+	f = get_state( ws, sc, fa );
+
+	len1 = (int)strlen( seq1[0] );
+	len2 = (int)strlen( seq2[0] );
+
+	result1 = xcalloc( clus1, sizeof( char * ) );
+	result2 = xcalloc( clus2, sizeof( char * ) );
+	tmpres1 = xcalloc( clus1, sizeof( char * ) );
+	tmpres2 = xcalloc( clus2, sizeof( char * ) );
+	for( j=0; j<clus1; j++ )
+	{
+		result1[j] = xcalloc( alloclen+1, 1 );
+		tmpres1[j] = xcalloc( alloclen+1, 1 );
+	}
+	for( j=0; j<clus2; j++ )
+	{
+		result2[j] = xcalloc( alloclen+1, 1 );
+		tmpres2[j] = xcalloc( alloclen+1, 1 );
+	}
+	sgap1 = xcalloc( clus1+1, 1 );
+	egap1 = xcalloc( clus1+1, 1 );
+	sgap2 = xcalloc( clus2+1, 1 );
+	egap2 = xcalloc( clus2+1, 1 );
+	gapmap1 = xcalloc( len1+2, sizeof( int ) );
+	gapmap2 = xcalloc( len2+2, sizeof( int ) );
+
+	/* kobetsubunkatsu: one candidate, lag 0 */
+	count = 0;
+	tmpint = alignable_region( f, sc, clus1, clus2, seq1, seq2, eff1, eff2, f->seg );
+	if( tmpint > MAXSEG-3 ) { fprintf( stderr, "TOO MANY SEGMENTS.\n" ); exit( 1 ); }
+	while( tmpint-- > 0 )
+	{
+		segment *s0 = f->seg + count, *s1 = f->seg1 + count, *s2 = f->seg2 + count;
+		s1->start = s0->start; s1->end = s0->end; s1->center = s0->center; s1->score = s0->score;
+		s2->start = s0->start; s2->end = s0->end; s2->center = s0->center; s2->score = s0->score;
+		s1->pair = s2;
+		s2->pair = s1;
+		count++;
+	}
+	for( i=0; i<count; i++ )
+	{
+		f->sorted1[i] = &f->seg1[i];
+		f->sorted2[i] = &f->seg2[i];
+	}
+	merge_sort( f, 0, count-1, f->sorted1 );
+	merge_sort( f, 0, count-1, f->sorted2 );
+	for( i=0; i<count; i++ ) f->sorted1[i]->number = i;
+	for( i=0; i<count; i++ ) f->sorted2[i]->number = i;
+	for( i=0; i<count; i++ )
+	{
+		f->cut1[i+1] = f->sorted1[i]->center;
+		f->cut2[i+1] = f->sorted2[i]->center;
+	}
+	f->cut1[0] = 0;
+	f->cut2[0] = 0;
+	f->cut1[count+1] = len1;
+	f->cut2[count+1] = len2;
+	count += 2;
+
+	totallen = 0;
+	totalscore = 0.0;
+	*totalimpmatch = 0.0;
+
+	dp_profile_args_default( &pa, sc, fa->dyn );
+	pa.sgap1 = sgap1; pa.sgap2 = sgap2; pa.egap1 = egap1; pa.egap2 = egap2;
+	pa.legacygapcost = fa->legacygapcost;
+	pa.gapchar = '-';
+
+	for( i=0; i<count-1; i++ )
+	{
+		int *cut1 = f->cut1, *cut2 = f->cut2;
+		if( cut1[i] )
+		{
+			for( j=0; j<clus1; j++ ) sgap1[j] = seq1[j][cut1[i]-1];
+			for( j=0; j<clus2; j++ ) sgap2[j] = seq2[j][cut2[i]-1];
+		}
+		else
+		{
+			for( j=0; j<clus1; j++ ) sgap1[j] = 'o';
+			for( j=0; j<clus2; j++ ) sgap2[j] = 'o';
+		}
+		if( cut1[i+1] != len1 )
+		{
+			for( j=0; j<clus1; j++ ) egap1[j] = seq1[j][cut1[i+1]];
+			for( j=0; j<clus2; j++ ) egap2[j] = seq2[j][cut2[i+1]];
+		}
+		else
+		{
+			for( j=0; j<clus1; j++ ) egap1[j] = 'o';
+			for( j=0; j<clus2; j++ ) egap2[j] = 'o';
+		}
+
+		for( j=0; j<clus1; j++ )
+		{
+			strncpy( tmpres1[j], seq1[j]+cut1[i], cut1[i+1]-cut1[i] );
+			tmpres1[j][cut1[i+1]-cut1[i]] = 0;
+		}
+		commongappick_record( clus1, tmpres1, gapmap1 );
+		for( j=0; j<clus2; j++ )
+		{
+			strncpy( tmpres2[j], seq2[j]+cut2[i], cut2[i+1]-cut2[i] );
+			tmpres2[j][cut2[i+1]-cut2[i]] = 0;
+		}
+		commongappick_record( clus2, tmpres2, gapmap2 );
+
+		impmatch = 0.0;
+		totalscore += dp_align_profile_part( ws, sc, &pa, tmpres1, tmpres2, eff1, eff2, clus1, clus2, alloclen,
+		                                     imp, &impmatch, cut1[i], cut2[i], gapmap1, gapmap2 );
+		*totalimpmatch += impmatch;
+
+		nlen = (int)strlen( tmpres1[0] );
+		if( totallen + nlen > alloclen )
+		{
+			fprintf( stderr, "totallen=%d +  nlen=%d > alloclen = %d\n", totallen, nlen, alloclen );
+			fprintf( stderr, "LENGTH OVER in Falign\n " );
+			exit( 1 );
+		}
+		for( j=0; j<clus1; j++ ) strcat( result1[j], tmpres1[j] );
+		for( j=0; j<clus2; j++ ) strcat( result2[j], tmpres2[j] );
+		totallen += nlen;
+	}
+
+	for( j=0; j<clus1; j++ ) strcpy( seq1[j], result1[j] );
+	for( j=0; j<clus2; j++ ) strcpy( seq2[j], result2[j] );
+
+	for( j=0; j<clus1; j++ ) { free( result1[j] ); free( tmpres1[j] ); }
+	for( j=0; j<clus2; j++ ) { free( result2[j] ); free( tmpres2[j] ); }
+	free( result1 ); free( result2 ); free( tmpres1 ); free( tmpres2 );
+	free( sgap1 ); free( egap1 ); free( sgap2 ); free( egap2 );
+	free( gapmap1 ); free( gapmap2 );
 	return totalscore;
 }

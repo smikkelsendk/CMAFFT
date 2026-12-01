@@ -581,3 +581,28 @@ int scoring_init( scoring *s, const scoring_opts *o, int nseq, char **seq )
 	}
 	return 0;
 }
+
+/* seqcheck(): every residue must be in the alphabet (message as upstream) */
+int scoring_check_alphabet( const scoring *sc, int nseq, char **seq )
+{
+	int i;
+	for( i=0; i<nseq; i++ )
+	{
+		const unsigned char *p;
+		for( p=(const unsigned char *)seq[i]; *p; p++ )
+		{
+			if( *p >= 0x80 || sc->amino_n[*p] == -1 )
+			{
+				fprintf( stderr, "========================================================================= \n" );
+				fprintf( stderr, "=== Alphabet '%c' is unknown.\n", *p );
+				fprintf( stderr, "=== Please check site %d in sequence %d.\n", (int)( p - (const unsigned char *)seq[i] ) + 1, i+1 );
+				fprintf( stderr, "=== To make an alignment that has unusual characters (U, @, #, etc), try\n" );
+				fprintf( stderr, "=== %% mafft --anysymbol input > output\n" );
+				fprintf( stderr, "========================================================================= \n" );
+				fprintf( stderr, "Illegal character %c\n", *p );
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
