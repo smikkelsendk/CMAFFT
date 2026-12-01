@@ -79,8 +79,13 @@ OPTION_SETS["m5"] = OPTION_SETS["m1"] + [
 # M8: the compact ("very compact") guide tree of --large / --memsavetree
 OPTION_SETS["m8large"] = OPTION_SETS["m1"] + [
     ["--anysymbol"], ["--adjustdirection"], ["--maxiterate", "2"], ["--inputorder"], ["--reorder"]]
+# M8: --retree 0 (guide tree only) with every strategy
+OPTION_SETS["m8retree"] = OPTION_SETS["m3"] + [
+    ["--localpair"], ["--globalpair"], ["--genafpair"], ["--large"], ["--auto"],
+    ["--maxiterate", "2"], ["--anysymbol"], ["--adjustdirection"], ["--reorder"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
+    "m8retree": [["--retree", "0"]],
     "m8large": [["--large"], ["--memsavetree"]],
     "m5": [["--parttree"], ["--parttree"], ["--dpparttree"]],
     "m4dir": [["--adjustdirection"], ["--adjustdirectionaccurately"]],

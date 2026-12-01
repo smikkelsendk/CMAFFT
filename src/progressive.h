@@ -21,6 +21,8 @@ typedef struct {
 	int nthreads;       /* -C N: threads for the distances (0 = none, < 0 = one
 	                       per CPU); output does not depend on it */
 	int nthreadstb;     /* -C N-M: threads for the progressive tree (M) */
+	int noalign;        /* -T (--retree 0): stop after the first guide tree;
+	                       *aln = NULL, *order set */
 	int compact;        /* "very compact" guide tree (--large, --auto on
 	                       >= 20000 sequences): nearest-neighbour tree,
 	                       O(nseq) memory instead of the distance matrix */

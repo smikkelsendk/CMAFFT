@@ -44,6 +44,7 @@ void progressive_opts_default( progressive_opts *o )
 	o->nthreads = 0;
 	o->nthreadstb = 0;
 	o->compact = 0;
+	o->noalign = 0;
 }
 
 static void strip_gaps( char *out, const char *in )
@@ -602,6 +603,19 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		fprintf( stderr, "\ndone.\n\n" );
 
 		guide_tree_leaf_order( nseq, steps, order );
+		if( o->noalign )
+		{
+			if( mtx ) halfmtx_free( mtx, nseq );
+			free( mindist );
+			free( nearest );
+			free( originalgaps );
+			free( mergeoralign );
+			free( steps );
+			free( eff );
+			free( nlen );
+			*orderout = order;
+			return 0;
+		}
 		if( o->unweighted )
 			for( i=0; i<nseq; i++ ) eff[i] = 1.0;
 		else

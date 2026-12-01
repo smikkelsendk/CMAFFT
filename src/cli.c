@@ -131,6 +131,8 @@ typedef struct {
 	int fft, forcefft;
 	int tuplesize;
 	int auto_;
+	int noalign;            /* --retree 0: treeoutopt "-t -T", decided before
+	                           cycle is reset for 2 sequences / fragments */
 	int memsavetree;        /* --large / --memsavetree, or --auto on >= 20000
 	                           sequences: disttbfast -U with "very compact" */
 	int anysymbol;
@@ -492,7 +494,12 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 
 	if( o->iterate > 16 ) o->iterate = 16;   /* iteratelimit for BAATARI2 */
 
-	if( o->cycle == 0 ) o->iterate = 0;   /* tree output mode */
+	if( o->cycle == 0 )   /* tree output mode: treeoutopt="-t -T" */
+	{
+		o->noalign = 1;
+		o->iterate = 0;
+		o->weighti = "0.0";
+	}
 	if( nseq == 2 ) o->cycle = 1;
 	if( o->cycle > 3 ) o->cycle = 3;
 	if( nseq > 60000 && o->iterate > 1 )
@@ -524,7 +531,6 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 	{
 		/* localparam="-l "$weighti; cycle is at most 1 */
 		if( o->cycle > 1 ) o->cycle = 1;
-		if( o->cycle == 0 ) unsupported( "--retree 0 (tree output)" );
 	}
 	if( !strcmp( o->distance, "localgenaf" ) )
 	{
@@ -966,6 +972,20 @@ static void tbfast_args_to_opts( const argvec *av, int from, scoring_opts *so, t
 
 /* tbfast _ <pairlocalalign options> _ -+ $iterate <tbfast options>
  * (mafft.tmpl, distance = local / global / localgenaf).  Replaces *aln. */
+/* --retree 0: the output is the input itself (disttbfast/tbfast -T write
+ * the sequences they read); drop whatever the aligner returned */
+static void keep_input( int n, char ***alnseq, char ***inseq )
+{
+	int i;
+	if( *alnseq )
+	{
+		for( i=0; i<n; i++ ) free( (*alnseq)[i] );
+		free( *alnseq );
+	}
+	*alnseq = *inseq;
+	*inseq = NULL;
+}
+
 static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, char ***aln, int **order,
                        double ***hat2, localhom ***hat3 )
 {
@@ -1020,7 +1040,8 @@ static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, ch
 	pair_args_to_opts( &av, us[0]+1, us[1], &sop, &to.pair, &pseqtype );
 	tbfast_args_to_opts( &av, us[1]+1, &so, &to, &tseqtype );
 	if( sop.nblosum < 0 || so.nblosum < 0 ) unsupported( "--aamatrix" );
-	if( to.fastathreshold < 0.0001 ) unsupported( "--weighti 0" );
+	to.noalign = o->noalign;
+	if( to.fastathreshold < 0.0001 && !to.noalign ) unsupported( "--weighti 0" );
 	av_free( &av );
 
 	sop.seqtype = pseqtype;
@@ -1377,10 +1398,11 @@ int main( int argc, char **argv )
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
 		rc = run_addsingle( &o, &seqtype, in.n, in.seq, &alnseq, &order, o.anysymbol ? &deletelist : NULL );
 		if( rc != 0 ) exit( 1 );
+		if( o.noalign ) keep_input( in.n, &alnseq, &in.seq );   /* addsingle -T */
 		aln.n = in.n;
 		aln.name = in.name;
 		aln.seq = alnseq;
-		for( i=0; i<in.n; i++ ) free( in.seq[i] );
+		if( in.seq ) for( i=0; i<in.n; i++ ) free( in.seq[i] );
 		free( in.seq );
 		goto output;
 	}
@@ -1403,10 +1425,11 @@ int main( int argc, char **argv )
 		else if( hat2 )
 			halfmtx_free( hat2, in.n );
 		lh_table_free( hat3, in.n );
+		if( o.noalign ) keep_input( in.n, &alnseq, &in.seq );
 		aln.n = in.n;
 		aln.name = in.name;
 		aln.seq = alnseq;
-		for( i=0; i<in.n; i++ ) free( in.seq[i] );
+		if( in.seq ) for( i=0; i<in.n; i++ ) free( in.seq[i] );
 		free( in.seq );
 		goto output;
 	}
@@ -1454,6 +1477,7 @@ int main( int argc, char **argv )
 
 		stage_args_to_opts( &av, &so, &po, &seqtype );
 		po.compact = o.memsavetree;   /* -U with _guidetree "very compact" */
+		po.noalign = o.noalign;        /* -T */
 		if( so.nblosum < 0 ) unsupported( "--aamatrix" );
 		memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
@@ -1465,10 +1489,11 @@ int main( int argc, char **argv )
 
 		if( o.iterate > 0 )
 			iterative_refinement( &o, seqtype, in.n, &alnseq, &order, NULL, NULL );
+		if( po.noalign ) keep_input( in.n, &alnseq, &in.seq );
 		aln.n = in.n;
 		aln.name = in.name;
 		aln.seq = alnseq;
-		for( int i=0; i<in.n; i++ ) free( in.seq[i] );
+		if( in.seq ) for( int i=0; i<in.n; i++ ) free( in.seq[i] );
 		free( in.seq );
 	}
 
@@ -1482,6 +1507,8 @@ output:
 	}
 
 	/* output (f2cl) */
+	if( o.outorder_aligned && !order && aln.n < 2 )
+		die( "cmafft: no guide tree order for --reorder (one sequence; f2cl -r fails, as upstream)" );
 	memset( &oo, 0, sizeof oo );
 	oo.format = o.outputformat;
 	oo.linelength = o.linelength;

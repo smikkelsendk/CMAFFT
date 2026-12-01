@@ -91,3 +91,9 @@ edge_linsi_identical  | --localpair --maxiterate 1000 $D/e_identical.fa
 large_p_large         | --large $D/p_large.fa
 large_d_med           | --large $D/d_med.fa
 memsavetree_p_med     | --memsavetree --retree 1 $D/p_med.fa
+
+# --- M8: --retree 0 (guide tree only, input not aligned) ---------------------
+retree0_p_med         | --retree 0 --reorder $D/p_med.fa
+retree0_linsi_p_small | --retree 0 --localpair --clustalout --reorder $D/p_small.fa
+retree0_add_p         | --retree 0 --add $D/add_new.fa $D/add_base.aln
+retree0_addfrag_p     | --retree 0 --addfragments $D/add_frags.fa $D/add_base.aln

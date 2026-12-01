@@ -323,6 +323,14 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	halfmtx_free( dist, nseq );
 
 	guide_tree_leaf_order( nseq, steps, order );
+	if( o->noalign )
+	{
+		lh_table_free( lh, nseq );
+		free( steps );
+		free( eff );
+		*orderout = order;
+		return 0;
+	}
 	if( o->unweighted )
 		for( i=0; i<nseq; i++ ) eff[i] = 1.0;
 	else

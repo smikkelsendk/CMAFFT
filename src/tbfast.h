@@ -22,6 +22,7 @@ typedef struct {
 	int legacygapcost;      /* -L */
 	int outputhat23;        /* -+ N: N > 0 if dvtditr follows (keep its inputs) */
 	int nthreads;           /* -C: threads for the tree (parallel.h); output does not depend on it */
+	int noalign;            /* -T (--retree 0): stop after the guide tree; *aln = NULL */
 } tbfast_opts;
 
 void tbfast_opts_default( tbfast_opts *o );
