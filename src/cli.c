@@ -1540,7 +1540,7 @@ int main( int argc, char **argv )
 		/* makedirectionlist -F -C $numthreads -m -I $nadd -i infile -t 0.00 -r (5000 | 100 -d) -o a
 		 * setdirection -d _direction -i infile; with anysymbol also -r on orig */
 		seqset s;
-		char *dir = direction_list( input, inlen, o.nadd, o.adjustdirection == 2 );
+		char *dir = direction_list( input, inlen, o.nadd, o.adjustdirection == 2, o.numthreads );
 		if( !dir ) exit( 1 );
 		memset( &s, 0, sizeof s );
 		if( seqset_parse_casepreserve( &s, input, inlen ) ) exit( 1 );

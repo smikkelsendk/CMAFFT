@@ -15,7 +15,7 @@
  * The last nadd sequences are the added ones (--add*); then only they are
  * oriented, against the others.  Protein input: all 'F'.  Returns NULL
  * after an error message (unknown residue). */
-char *direction_list( const char *text, size_t len, int nadd, int accurate );
+char *direction_list( const char *text, size_t len, int nadd, int accurate, int nthreads );
 
 /* setdirection: reverse-complement the 'R' sequences of s; with show_R
  * their titles get the prefix "_R_" (title cut to 253 characters first). */

@@ -16,6 +16,7 @@
 
 #include "scoring.h"
 #include "pairwise.h"
+#include "parallel.h"
 
 #define END_OF_VEC -1
 #define TSIZE 4096   /* 4^6 */
@@ -152,9 +153,43 @@ static void sort_contrast( int *order, const double *res, int n, int shift )
 	free( arr );
 }
 
+/* ---- the local alignment scores, in parallel (accurate mode) ----------- */
+
+/* Each score is an integer from one local alignment; the scores of a step
+ * are summed in index order afterwards, so computing them in parallel
+ * (one pairwise workspace per thread) gives the same result. */
+typedef struct {
+	const scoring *sc;
+	pairwise_ws **pw;
+	char **seq;
+	const char *fwd, *rev;   /* step 2: the sequence in both orientations */
+	const int *map;
+	int *resf, *resr;
+	int istart;              /* self scores: res[j] for seq[istart+j] */
+	double *res;
+} dir_par;
+
+static void dir_step_score( void *vctx, int tid, int j )
+{
+	dir_par *d = vctx;
+	d->resf[j] = (int)pairwise_local_score( d->pw[tid], d->sc, d->fwd, d->seq[d->map[j]] );
+	d->resr[j] = (int)pairwise_local_score( d->pw[tid], d->sc, d->rev, d->seq[d->map[j]] );
+}
+
+static void dir_self_score( void *vctx, int tid, int j )
+{
+	dir_par *d = vctx;
+	const char *s = d->seq[d->istart+j];
+	char *rev = xcalloc( strlen( s ) + 1, 1 );
+	sreverse( rev, s );
+	d->res[j] = pairwise_local_score( d->pw[tid], d->sc, s, s );
+	d->res[j] -= pairwise_local_score( d->pw[tid], d->sc, s, rev );
+	free( rev );
+}
+
 /* ---- makedirectionlist ---------------------------------------------------- */
 
-char *direction_list( const char *text, size_t len, int nadd, int accurate )
+char *direction_list( const char *text, size_t len, int nadd, int accurate, int nthreads )
 {
 	seqset in;
 	char seqtype = 0, *dir, **seq, *tmpseq, *revseq;
@@ -164,7 +199,9 @@ char *direction_list( const char *text, size_t len, int nadd, int accurate )
 	int *grpseq, *resf, *resr, *map, *contrastorder, *memo = NULL, *ct = NULL;
 	scoring_opts so;
 	scoring sc;
-	pairwise_ws *pw = NULL;
+	pairwise_ws **pw = NULL;
+	int nth = par_nthreads( nthreads ) > 1 ? par_nthreads( nthreads ) : 1;
+	dir_par dp;
 
 	memset( &in, 0, sizeof in );
 	if( seqset_parse_input( &in, text, len, &seqtype ) ) return NULL;
@@ -212,8 +249,18 @@ char *direction_list( const char *text, size_t len, int nadd, int accurate )
 		if( l > maxl ) maxl = l;
 	}
 
+	memset( &dp, 0, sizeof dp );
 	if( accurate )
-		pw = pairwise_ws_new( &sc );
+	{
+		pw = xcalloc( nth, sizeof( pairwise_ws * ) );
+		for( i=0; i<nth; i++ ) pw[i] = pairwise_ws_new( &sc );
+		dp.sc = &sc;
+		dp.pw = pw;
+		dp.seq = seq;
+		dp.map = map;
+		dp.resf = resf;
+		dp.resr = resr;
+	}
 	else
 	{
 		spointt = xcalloc( njob, sizeof( int * ) );
@@ -269,15 +316,9 @@ char *direction_list( const char *text, size_t len, int nadd, int accurate )
 		if( accurate )
 		{
 			/* selfdpthread: on the sequences as read (gaps included) */
-			char *rev = xcalloc( nlenmax + 1, 1 );
-			for( j=0; j<iend; j++ )
-			{
-				const char *s = seq[istart+j];
-				sreverse( rev, s );
-				res[j] = pairwise_local_score( pw, &sc, s, s );
-				res[j] -= pairwise_local_score( pw, &sc, s, rev );
-			}
-			free( rev );
+			dp.istart = istart;
+			dp.res = res;
+			par_for( nth, iend, dir_self_score, &dp );
 		}
 		else
 		{
@@ -330,19 +371,18 @@ char *direction_list( const char *text, size_t len, int nadd, int accurate )
 		for( j=0; j<iend; j++ ) map[j] = contrastorder[j];
 		if( iend > reflim ) iend = reflim;   /* approximation */
 
-		for( j=0; j<iend; j++ )
+		if( accurate )
 		{
-			if( accurate )
-			{
-				resf[j] = (int)pairwise_local_score( pw, &sc, tmpseq, seq[map[j]] );
-				resr[j] = (int)pairwise_local_score( pw, &sc, revseq, seq[map[j]] );
-			}
-			else
+			dp.fwd = tmpseq;
+			dp.rev = revseq;
+			par_for( nth, iend, dir_step_score, &dp );
+		}
+		else
+			for( j=0; j<iend; j++ )
 			{
 				resf[j] = localcommonsextet_p2( table1, spointt[map[j]], memo, ct );
 				resr[j] = localcommonsextet_p2( table1_rev, spointt[map[j]], memo, ct );
 			}
-		}
 
 		/* mode 'a': averages */
 		res_reverse = 0.0;
@@ -379,7 +419,7 @@ char *direction_list( const char *text, size_t len, int nadd, int accurate )
 		for( i=0; i<njob; i++ ) { free( pointt[i] ); free( pointt_rev[i] ); }
 		free( pointt ); free( pointt_rev ); free( spointt );
 	}
-	pairwise_ws_free( pw );
+	if( pw ) { for( i=0; i<nth; i++ ) pairwise_ws_free( pw[i] ); free( pw ); }
 	seqset_free( &in );
 	return dir;
 }
