@@ -72,7 +72,6 @@ static void free_rows( double **m, int n )
 
 static void free_profile( dp_workspace *ws )
 {
-	int i;
 	free( ws->pf.w1 ); free( ws->pf.w2 ); free( ws->pf.match );
 	free( ws->pf.initverticalw ); free( ws->pf.lastverticalw );
 	free( ws->pf.m ); free( ws->pf.mp );
@@ -81,9 +80,6 @@ static void free_profile( dp_workspace *ws )
 	free_rows( ws->pf.cpmx1, ws->pf.nalpha );
 	free_rows( ws->pf.cpmx2, ws->pf.nalpha );
 	free( ws->pf.gapfreq1 ); free( ws->pf.gapfreq2 );
-	free_rows( ws->pf.doublework, ws->pf.nwork );
-	if( ws->pf.intwork ) for( i=0; i<ws->pf.nwork; i++ ) free( ws->pf.intwork[i] );
-	free( ws->pf.intwork );
 	free( ws->pf.scarr );
 	memset( &ws->pf, 0, sizeof ws->pf );
 }
@@ -712,47 +708,32 @@ void dpu_new_FinalGapCount( double *fgcp, int clus, char **seq, const double *ef
 }
 
 /* match[j] = score of column i1 of profile 1 against column j of profile 2.
- * With initialize, the non-zero entries of cpmx2 are first collected into
- * the workspace (and reused by later calls with initialize == 0). */
+ *
+ * Upstream sums scarr[l] * cpmx2[l][j] over the non-zero cpmx2[l][j] only,
+ * in increasing l (tables built when initialize is set).  Summing over all
+ * l in the same order gives the same doubles: the skipped products are
+ * +-0, which leave a finite sum unchanged (and the sum, starting at +0 and
+ * adding non-zero terms, is never -0).  Summed this way the loop over j
+ * vectorises, each j keeping upstream's order of additions. */
 static void match_calc( dp_workspace *ws, int nalphabets, double (*dyn)[26], double *match,
                         double **cpmx1, double **cpmx2, int i1, int lgth2, int initialize )
 {
 	int j, l;
-	double **cpmxpd = ws->pf.doublework, *matchpt, *cpmxpdpt, *scarr = ws->pf.scarr;
-	int **cpmxpdn = ws->pf.intwork, *cpmxpdnpt;
+	double *scarr = ws->pf.scarr;
+	(void)initialize;
 
-	if( initialize )
-	{
-		for( j=0; j<lgth2; j++ )
-		{
-			int count = 0;
-			for( l=0; l<nalphabets; l++ )
-			{
-				if( cpmx2[l][j] )
-				{
-					cpmxpd[j][count] = cpmx2[l][j];
-					cpmxpdn[j][count] = l;
-					count++;
-				}
-			}
-			cpmxpdn[j][count] = -1;
-		}
-	}
 	for( l=0; l<nalphabets; l++ )
 	{
 		scarr[l] = 0.0;
 		for( j=0; j<nalphabets; j++ )
 			scarr[l] += dyn[j][l] * cpmx1[j][i1];
 	}
-	matchpt = match;
-	for( j=0; j<lgth2; j++ )
+	for( j=0; j<lgth2; j++ ) match[j] = 0.0;
+	for( l=0; l<nalphabets; l++ )
 	{
-		*matchpt = 0.0;
-		cpmxpdnpt = cpmxpdn[j];
-		cpmxpdpt = cpmxpd[j];
-		while( *cpmxpdnpt > -1 )
-			*matchpt += scarr[*cpmxpdnpt++] * *cpmxpdpt++;
-		matchpt++;
+		const double s = scarr[l], *restrict c = cpmx2[l];
+		double *restrict m = match;
+		for( j=0; j<lgth2; j++ ) m[j] += s * c[j];
 	}
 }
 
@@ -1164,7 +1145,7 @@ __attribute__((noinline)) static void traceback_localhom( double *impwmpt, doubl
 
 static void grow_profile( dp_workspace *ws, int nalphabets, int lgth1, int lgth2 )
 {
-	int i, ll1, ll2, nw;
+	int ll1, ll2;
 	if( !( lgth1 > ws->pf.orlgth1 || lgth2 > ws->pf.orlgth2 ) && ws->pf.nalpha == nalphabets ) return;
 	ll1 = ( (int)( 1.3*lgth1 ) > ws->pf.orlgth1 ? (int)( 1.3*lgth1 ) : ws->pf.orlgth1 ) + 100;
 	ll2 = ( (int)( 1.3*lgth2 ) > ws->pf.orlgth2 ? (int)( 1.3*lgth2 ) : ws->pf.orlgth2 ) + 100;
@@ -1195,11 +1176,6 @@ static void grow_profile( dp_workspace *ws, int nalphabets, int lgth1, int lgth2
 	ws->pf.cpmx2 = alloc_rows( nalphabets, ll2+2 );
 	ws->pf.gapfreq1 = xcalloc( ll1+2, sizeof( double ) );
 	ws->pf.gapfreq2 = xcalloc( ll2+2, sizeof( double ) );
-	nw = ( ll1 > ll2 ? ll1 : ll2 ) + 2;
-	ws->pf.nwork = nw;
-	ws->pf.doublework = alloc_rows( nw, nalphabets );
-	ws->pf.intwork = xcalloc( nw + 1, sizeof( int * ) );
-	for( i=0; i<nw; i++ ) ws->pf.intwork[i] = xcalloc( nalphabets+1, sizeof( int ) );
 	ws->pf.scarr = xcalloc( nalphabets, sizeof( double ) );
 	ws->pf.previousfirstlen = -1;
 	ws->pf.previousicyc = -1;

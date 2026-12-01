@@ -24,6 +24,7 @@
 #include "addsingle.h"
 #include "pairwise.h"
 #include "parttree.h"
+#include "parallel.h"
 
 #define CMAFFT_VERSION "v7.526 (cmafft)"
 
@@ -157,7 +158,7 @@ typedef struct {
 	const char *usenaivepairscore;
 
 	/* threads */
-	int numthreads, numthreadstb;
+	int numthreads, numthreadstb, numthreadsit;
 
 	/* output */
 	enum out_format outputformat;
@@ -246,6 +247,7 @@ static void parse_options( options *o, int argc, char **argv )
 	o->usenaivepairscore = " ";
 	o->numthreads = 0;
 	o->numthreadstb = -1;
+	o->numthreadsit = -1;
 	o->outputformat = OUT_FASTA;
 	o->linelength = 60;
 	o->namelength = -1;
@@ -313,9 +315,10 @@ static void parse_options( options *o, int argc, char **argv )
 		{
 			const char *v = NEXTARG;
 			o->numthreads = expr_int( a, v );
-			if( o->numthreads < 0 ) unsupported( "--thread -1" );
+			if( o->numthreads < 0 ) o->numthreads = par_nthreads( -1 );   /* the script counts the cores */
 		}
 		else if( !strcmp( a, "--threadtb" ) ) o->numthreadstb = expr_int( a, NEXTARG );
+		else if( !strcmp( a, "--threadit" ) ) o->numthreadsit = expr_int( a, NEXTARG );
 		else if( !strcmp( a, "--leavegappyregion" ) || !strcmp( a, "--legacygappenalty" ) ) o->legacygapopt = "-L";
 		else if( !strcmp( a, "--maxiterate" ) )
 		{
@@ -407,6 +410,7 @@ static void parse_options( options *o, int argc, char **argv )
 
 	if( !o->opdistspecified ) o->gopdist = o->gop;
 	if( o->numthreadstb < 0 ) o->numthreadstb = o->numthreads < 16 ? o->numthreads : 16;
+	if( o->numthreadsit < 0 ) o->numthreadsit = o->numthreads < 8 ? o->numthreads : 8;
 
 	/* aof=`awk "BEGIN{print 0.0 + \"$similarityoffset\" + $aof}"`, same for laof, pgaof */
 	{
@@ -687,7 +691,12 @@ static void stage_args_to_opts( const argvec *av, scoring_opts *so, progressive_
 			case 'I': po->nadd = atoi( v ); i++; break;
 			case 'Y': po->keeplength = 1; break;
 			case 'K': break;   /* addprofile = 0 */
-			case 'q': case 's': case 'W': case 'C': case 'x': i++; break;
+			case 'C':   /* -C N or -C N-M: N for the distances, M for the tree */
+				po->nthreads = po->nthreadstb = atoi( v );
+				if( strchr( v, '-' ) ) po->nthreadstb = atoi( strchr( v, '-' ) + 1 );
+				i++;
+				break;
+			case 'q': case 's': case 'W': case 'x': i++; break;
 			default: break;
 		}
 	}
@@ -770,7 +779,8 @@ static void dvtditr_args_to_opts( const argvec *av, scoring_opts *so, refine_opt
 			case 'l': ro->constraint = 1; ro->fastathreshold = atof( v ); i++; break;
 			case 'K': ro->nadd = atoi( v ); i++; break;
 			case 'B': ro->bunkatsu = 0; break;
-			case 'E': case 's': case 'C': case 'p': i++; break;
+			case 'C': ro->nthreads = atoi( v ); i++; break;   /* numthreadsit */
+			case 'E': case 's': case 'p': i++; break;
 			default: break;
 		}
 	}
@@ -792,7 +802,7 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 	scoring sc;
 	char buf[512], **refined;
 	double **dist;
-	int maxdist, i, numthreadsit = o->numthreads < 8 ? o->numthreads : 8;
+	int maxdist, i;
 	int ktuples = !strcmp( o->distance, "ktuples" );
 
 	if( nseq < 2 )
@@ -818,7 +828,7 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 		dndpre_args_to_opts( &av, &so, &maxdist, &seqtype );
 		so.seqtype = seqtype;
 		if( scoring_init( &sc, &so, nseq, *aln ) ) exit( 1 );
-		dist = refine_distance_matrix( &sc, nseq, *aln, maxdist );
+		dist = refine_distance_matrix( &sc, nseq, *aln, maxdist, o->numthreads );
 		av_free( &av );
 	}
 	else
@@ -833,7 +843,7 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 	snprintf( buf, sizeof buf, "-E 0.0 -s %s", o->unalignlevel );
 	av_words( &av, buf );
 	av_words( &av, o->legacygapopt );
-	snprintf( buf, sizeof buf, "-C %d -t 0 -F", numthreadsit );
+	snprintf( buf, sizeof buf, "-C %d -t 0 -F", o->numthreadsit );
 	av_words( &av, buf );
 	if( !ktuples )
 	{
@@ -888,7 +898,7 @@ static void pair_args_to_opts( const argvec *av, int from, int to, scoring_opts 
 			case 'Q': so->penalty_shift_factor = atof( v ); i++; break;
 			case 'l': if( atof( v ) < 0.00001 ) po->store_localhom = 0; i++; break;
 			case 'u': if( atof( v ) != 0.0 ) unsupported( "--unalignlevel" ); i++; break;
-			case 'C': i++; break;
+			case 'C': po->nthreads = atoi( v ); i++; break;
 			case 'L': po->alg = PAIRWISE_LOCAL; break;
 			case 'A': po->alg = PAIRWISE_GLOBAL; break;
 			case 'N': po->alg = PAIRWISE_GENAF; break;
@@ -921,7 +931,7 @@ static void tbfast_args_to_opts( const argvec *av, int from, scoring_opts *so, t
 			case 'l': to->fastathreshold = atof( v ); i++; break;
 			case 's': if( atof( v ) != 0.0 ) unsupported( "--unalignlevel" ); i++; break;
 			case '+': to->outputhat23 = atoi( v ); i++; break;
-			case 'C': i++; break;
+			case 'C': to->nthreads = atoi( v ); i++; break;
 			case 'O': to->outgap = 0; break;
 			case 'u': to->unweighted = 1; break;
 			case 'L': to->legacygapcost = 1; break;
@@ -1084,7 +1094,7 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 			fprintf( stderr, "Not aligned!\n" );
 			exit( 1 );
 		}
-	iscore = refine_distance_matrix_ex( &sc, norg, seq, maxdist, naive );
+	iscore = refine_distance_matrix_ex( &sc, norg, seq, maxdist, naive, o->numthreads );
 
 	/* pairlocalalign -Y */
 	av_push( &av, "pairlocalalign" );

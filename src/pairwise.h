@@ -24,6 +24,7 @@ typedef struct {
 	int naivescore;          /* -Z: distances from the sum-of-pairs score of the alignment */
 	int store_localhom;      /* 0 if -l < 0.00001 */
 	int outgap;              /* terminal gaps scored (G__align11), 1 unless -O */
+	int nthreads;            /* -C: worker threads (parallel.h); output does not depend on it */
 } pairwise_opts;
 
 void pairwise_opts_default( pairwise_opts *o );

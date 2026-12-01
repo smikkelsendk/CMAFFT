@@ -595,6 +595,11 @@ static void grow_signal( struct fft_state *f, int nlen )
 	f->localalloclen = nlen;
 }
 
+static int cancelled( const dp_fft_args *fa )
+{
+	return fa->cancel && __atomic_load_n( fa->cancel, __ATOMIC_RELAXED ) != fa->cancel_ver;
+}
+
 double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
                   char **seq1, char **seq2, double *eff1, double *eff2,
                   int clus1, int clus2, int alloclen, int *fftlog )
@@ -789,6 +794,7 @@ double dp_falign( dp_workspace *ws, const scoring *sc, const dp_fft_args *fa,
 
 	for( i=0; i<count-1; i++ )
 	{
+		if( cancelled( fa ) ) break;
 		int *cut1 = f->cut1, *cut2 = f->cut2;
 		*fftlog += 1;
 		headgp = ( i == 0 ) ? fa->outgap : 1;
@@ -1224,6 +1230,7 @@ double dp_falign_localhom( dp_workspace *ws, const scoring *sc, const dp_fft_arg
 
 	for( i=0; i<count-1; i++ )
 	{
+		if( cancelled( fa ) ) break;
 		int *cut1 = f->cut1, *cut2 = f->cut2;
 		if( cut1[i] )
 		{

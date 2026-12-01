@@ -548,6 +548,13 @@ int scoring_init( scoring *s, const scoring_opts *o, int nseq, char **seq )
 		s->n_dis_consweight_multi[i][j] = (double)s->n_dis[i][j] * o->consweight_multi;
 		s->amino_dis_consweight_multi[(int)s->amino[i]][(int)s->amino[j]] = (double)s->n_dis[i][j] * o->consweight_multi;
 	}
+	s->dis_integral = 1;
+	for( i=0; i<128; i++ ) for( j=0; j<128; j++ )
+	{
+		double v = s->amino_dis_consweight_multi[i][j];
+		if( v != (double)(int)v || v > 1e6 || v < -1e6 ) s->dis_integral = 0;
+		else s->amino_dis_cw_int[i][j] = (int)v;
+	}
 	{
 		int n = ( o->seqtype == 'd' ) ? 10 : 20;
 		for( i=0; i<n; i++ ) for( j=0; j<n; j++ )

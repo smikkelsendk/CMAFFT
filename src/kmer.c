@@ -9,6 +9,7 @@
  * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
  */
 #include "kmer.h"
+#include "parallel.h"
 #include "halfmtx.h"
 
 #include <stdio.h>
@@ -110,9 +111,28 @@ static int common_tuples( const int *table, const int *pointt, int *memo, int *c
 	return value;
 }
 
-double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nunknown )
+/* one row of shared-tuple counts: mtx[i][j-i] for j >= i */
+typedef struct {
+	int nseq, tsize, nthreads;
+	int **pointt, **memo, **ct, **table;
+	double **mtx;
+} kmer_rows;
+
+static void kmer_row( void *ctx, int tid, int i )
 {
-	int i, j, maxl, tsize, *nogaplen, **pointt, *grpseq, *table, *memo, *ct;
+	kmer_rows *r = ctx;
+	int j, *table = r->table[tid];
+	const int *p;
+	if( i % 100 == 0 ) fprintf( stderr, "\r% 5d / %d", i+1, r->nseq );
+	for( p=r->pointt[i]; *p != END_OF_VEC; p++ ) table[*p]++;
+	for( j=i; j<r->nseq; j++ )
+		r->mtx[i][j-i] = (double)common_tuples( table, r->pointt[j], r->memo[tid], r->ct[tid] );
+	for( p=r->pointt[i]; *p != END_OF_VEC; p++ ) table[*p] = 0;
+}
+
+double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nunknown, int nthreads )
+{
+	int i, j, maxl, tsize, *nogaplen, **pointt, *grpseq;
 	int nlenmax = 0;
 	double lenfaca, lenfacb, lenfacc, lenfacd;
 	double **mtx;
@@ -154,17 +174,26 @@ double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nun
 	}
 
 	mtx = halfmtx_alloc( nseq );
-	memo = xcalloc( tsize, sizeof( int ) );
-	ct = xcalloc( ( maxl < tsize ? maxl : tsize ) + 1, sizeof( int ) );
-	for( i=0; i<nseq; i++ )
 	{
-		const int *p;
-		if( i % 100 == 0 ) fprintf( stderr, "\r% 5d / %d", i+1, nseq );
-		table = xcalloc( tsize, sizeof( int ) );
-		for( p=pointt[i]; *p != END_OF_VEC; p++ ) table[*p]++;
-		for( j=i; j<nseq; j++ )
-			mtx[i][j-i] = (double)common_tuples( table, pointt[j], memo, ct );
-		free( table );
+		kmer_rows r;
+		int t;
+		r.nseq = nseq;
+		r.tsize = tsize;
+		r.pointt = pointt;
+		r.mtx = mtx;
+		r.nthreads = par_nthreads( nthreads );
+		r.memo = xcalloc( r.nthreads, sizeof( int * ) );
+		r.ct = xcalloc( r.nthreads, sizeof( int * ) );
+		r.table = xcalloc( r.nthreads, sizeof( int * ) );
+		for( t=0; t<r.nthreads; t++ )
+		{
+			r.memo[t] = xcalloc( tsize, sizeof( int ) );
+			r.ct[t] = xcalloc( ( maxl < tsize ? maxl : tsize ) + 1, sizeof( int ) );
+			r.table[t] = xcalloc( tsize, sizeof( int ) );
+		}
+		par_for( r.nthreads, nseq, kmer_row, &r );
+		for( t=0; t<r.nthreads; t++ ) { free( r.memo[t] ); free( r.ct[t] ); free( r.table[t] ); }
+		free( r.memo ); free( r.ct ); free( r.table );
 	}
 	fprintf( stderr, "\ndone.\n\n" );
 
@@ -197,7 +226,5 @@ double **kmer_distance_matrix( const scoring *sc, int nseq, char **seq, int *nun
 	free( nogaplen );
 	free( grpseq );
 	free( tmpseq );
-	free( memo );
-	free( ct );
 	return mtx;
 }

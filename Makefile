@@ -6,7 +6,7 @@ SHELL   = /bin/bash
 
 CC      ?= gcc
 CFLAGS  ?= -O3
-MODULES = cli seqio alphabet direction add scoring matrices kmer tree halfmtx spscore progressive dpalign fftalign msalign refine localhom pairwise tbfast addsingle parttree
+MODULES = cli parallel seqio alphabet direction add scoring matrices kmer tree halfmtx spscore progressive dpalign fftalign msalign refine localhom pairwise tbfast addsingle parttree
 MYCFLAGS = -std=gnu99 -ffp-contract=off -Wall -Wextra $(CFLAGS)
 LDLIBS  = -lm -lpthread
 
@@ -65,6 +65,7 @@ check: $(BUILD)/cmafft
 	$(MAKE) --no-print-directory unit
 	python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM && python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM --options m2 && python3 -I tools/fuzz_compare.py -n 100 -s $$RANDOM --options m3
 	for s in m4add m4frag m4dir m4any m4auto m5; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s || exit 1; done
+	for s in m1 m2 m3 m4add m5; do python3 -I tools/fuzz_compare.py -n 50 -s $$RANDOM --options $$s --thread 4 || exit 1; done
 
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/cmafft

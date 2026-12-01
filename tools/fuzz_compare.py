@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Randomised comparison of cmafft against upstream MAFFT.
 
-  python3 -I tools/fuzz_compare.py [-n CASES] [-s SEED] [-j JOBS] [--options SET]
+  python3 -I tools/fuzz_compare.py [-n CASES] [-s SEED] [-j JOBS] [--options SET] [--thread N]
 
 Generates random inputs (protein or nucleotide, varying size, divergence,
 length, input gaps, short sequences) and random option combinations from
 the chosen SET, runs both programs and reports any difference in stdout or
-exit status.  Failing inputs are kept in build/fuzz/ for reproduction.
+exit status.  With --thread N, cmafft (only) runs with --thread N: its
+output must not depend on the thread count.  Failing inputs are kept in build/fuzz/ for reproduction.
 """
 import argparse
 import concurrent.futures
@@ -20,6 +21,7 @@ REF = os.path.join(ROOT, "ref", "bin", "mafft")
 NEW = os.environ.get("CMAFFT", os.path.join(ROOT, "build", "cmafft"))
 OUT = os.environ.get("FUZZ_OUT", os.path.join(ROOT, "build", "fuzz"))
 TIMEOUT = 600
+NEW_EXTRA = []   # --thread N for cmafft only
 
 AA = "ARNDCQEGHILKMFPSTWYV"
 NT = "ACGT"
@@ -208,7 +210,7 @@ def one(case):
         if extra:
             os.remove(extra[1])
         return idx, True, opts, path, "timeout", None
-    new = run([NEW] + opts + [path])
+    new = run([NEW] + NEW_EXTRA + opts + [path])
     ok = ref == new
     if ok:
         os.remove(path)
@@ -223,7 +225,10 @@ def main():
     ap.add_argument("-s", type=int, default=1)
     ap.add_argument("-j", type=int, default=os.cpu_count())
     ap.add_argument("--options", default="m1", choices=sorted(OPTION_SETS))
+    ap.add_argument("--thread", type=int, default=None)
     a = ap.parse_args()
+    if a.thread is not None:
+        NEW_EXTRA[:] = ["--thread", str(a.thread)]
     os.makedirs(OUT, exist_ok=True)
     cases = [(i, a.s * 1000003 + i, a.options) for i in range(a.n)]
     fails = skipped = 0

@@ -20,6 +20,7 @@
 #include "halfmtx.h"
 #include "dpalign.h"
 #include "spscore.h"
+#include "parallel.h"
 
 static void *xcalloc( size_t n, size_t sz )
 {
@@ -40,6 +41,8 @@ void progressive_opts_default( progressive_opts *o )
 	o->legacygapcost = 0;
 	o->nadd = 0;
 	o->keeplength = 0;
+	o->nthreads = 0;
+	o->nthreadstb = 0;
 }
 
 static void strip_gaps( char *out, const char *in )
@@ -50,31 +53,49 @@ static void strip_gaps( char *out, const char *in )
 
 /* ---- distances from an alignment (msadistmtxthread) --------------------- */
 
-static void msa_distances( const scoring *sc, int nseq, char **aln, const int *selfscore, double **mtx )
+typedef struct {
+	const scoring *sc;
+	int nseq;
+	char **aln;
+	const int *selfscore;
+	double **mtx;
+} msadist_ctx;
+
+static void msa_distance_row( void *vctx, int tid, int i )
 {
-	int i, j;
-	for( i=0; i<nseq-1; i++ )
+	msadist_ctx *c = vctx;
+	double ssi = c->selfscore[i];
+	int j;
+	(void)tid;
+	if( i % 100 == 0 ) fprintf( stderr, "\r% 5d / %d", i, c->nseq );
+	for( j=i+1; j<c->nseq; j++ )
 	{
-		double ssi = selfscore[i];
-		if( i % 100 == 0 ) fprintf( stderr, "\r% 5d / %d", i, nseq );
-		for( j=i+1; j<nseq; j++ )
+		double ssj = c->selfscore[j], bunbo = ssi < ssj ? ssi : ssj, d;
+		if( bunbo == 0.0 )
+			d = 2.0;
+		else
 		{
-			double ssj = selfscore[j], bunbo = ssi < ssj ? ssi : ssj, d;
-			if( bunbo == 0.0 )
-				d = 2.0;
-			else
-			{
-				d = ( 1.0 - sp_pairscore( sc, aln[i], aln[j], sc->penalty_dist ) / bunbo ) * 2.0;
-				if( d > 10 ) d = 10.0;
-			}
-			if( d < 0.0 )
-			{
-				fprintf( stderr, "WARNING: negative distance, iscoretmp = %f\n", d );
-				d = 0.0;
-			}
-			mtx[i][j-i] = d;
+			d = ( 1.0 - sp_pairscore( c->sc, c->aln[i], c->aln[j], c->sc->penalty_dist ) / bunbo ) * 2.0;
+			if( d > 10 ) d = 10.0;
 		}
+		if( d < 0.0 )
+		{
+			fprintf( stderr, "WARNING: negative distance, iscoretmp = %f\n", d );
+			d = 0.0;
+		}
+		c->mtx[i][j-i] = d;
 	}
+}
+
+static void msa_distances( const scoring *sc, int nseq, char **aln, const int *selfscore, double **mtx, int nthreads )
+{
+	msadist_ctx c;
+	c.sc = sc;
+	c.nseq = nseq;
+	c.aln = aln;
+	c.selfscore = selfscore;
+	c.mtx = mtx;
+	par_for( par_nthreads( nthreads ), nseq-1, msa_distance_row, &c );
 }
 
 /* ---- merging along the tree (treebase) --------------------------------- */
@@ -130,163 +151,303 @@ static void merge_plan( int nseq, int nadd, const guide_step *steps, int **membe
 	}
 }
 
+/* Scratch memory of one thread of merge_along_tree. */
+typedef struct {
+	dp_workspace *ws;
+	double *effarr1, *effarr2;
+	char **mseq1, **mseq2;
+} merge_thread;
+
+typedef struct {
+	const progressive_opts *o;
+	const scoring *sc;
+	int nseq, parallel;
+	int *nlen, *fftlog, **members;
+	char **aseq;
+	int *alloclen;           /* serial: grows for all rows, as upstream */
+	int *rowcap;             /* parallel: capacity of each row (alloclen + 10) */
+	const guide_step *steps;
+	const double *eff;
+	const char *mergeoralign;
+	double ***cpmxhist;
+	int memsave;             /* serial: switched on for the rest of this tree once a group gets very long */
+	dp_fft_args fa;
+	int *gaplen, *gapmap, *alreadyaligned;   /* --add (serial only) */
+	merge_thread *th;
+} merge_ctx;
+
+static void oom( void )
+{
+	fprintf( stderr, "cmafft: out of memory\n" );
+	exit( 1 );
+}
+
+/* One merge.  In parallel mode, steps run concurrently on disjoint rows;
+ * a step that would switch to the memsave aligner returns 1 instead
+ * (upstream's switch depends on the order of the steps). */
+static int merge_step( void *vctx, int tid, int l )
+{
+	merge_ctx *c = vctx;
+	const progressive_opts *o = c->o;
+	const scoring *sc = c->sc;
+	merge_thread *t = c->th + tid;
+	char **aseq = c->aseq;
+	double (*dyn)[26] = (double (*)[26])sc->n_dis_consweight_multi;
+	const guide_step *st = c->steps + l;
+	int m1 = st->member[0], m2 = st->member[1];
+	int leaf0[2] = { m1, -1 }, leaf1[2] = { m2, -1 };
+	const int *mem0 = st->child[0] == -1 ? leaf0 : c->members[st->child[0]];
+	const int *mem1 = st->child[1] == -1 ? leaf1 : c->members[st->child[1]];
+	double ***cpmxchild0 = st->child[0] == -1 ? NULL : c->cpmxhist + st->child[0];
+	double ***cpmxchild1 = st->child[1] == -1 ? NULL : c->cpmxhist + st->child[1];
+	int len1, len2, len1nocommongap, alloclen;
+	int clus1, clus2, ffttry, i, memsave;
+	double orieff1, orieff2;
+	dp_profile_args pa;
+	dp_fft_args fa = c->fa;
+	char moa = c->mergeoralign ? c->mergeoralign[l] : 'a';
+	char gapchar = ( moa == '1' || moa == '2' ) ? '=' : '-';   /* newgapstr */
+
+	if( moa == 'n' ) return 0;
+
+	len1 = (int)strlen( aseq[m1] );
+	len2 = (int)strlen( aseq[m2] );
+	if( c->parallel )
+	{
+		const int *mem[2];
+		int side, k;
+		if( !o->nevermemsave && ( len1 > 30000 || len2 > 30000 ) ) return 1;
+		/* only buffer sizes depend on alloclen */
+		alloclen = *c->alloclen < len1 + len2 ? len1 + len2 + 1000 : *c->alloclen;
+		mem[0] = mem0; mem[1] = mem1;
+		for( side=0; side<2; side++ )
+			for( k=0; mem[side][k]>-1; k++ )
+			{
+				int m = mem[side][k];
+				if( c->rowcap[m] < alloclen + 10 )
+				{
+					aseq[m] = realloc( aseq[m], alloclen + 10 );
+					if( !aseq[m] ) oom();
+					c->rowcap[m] = alloclen + 10;
+				}
+			}
+		memsave = 0;
+	}
+	else
+	{
+		if( *c->alloclen < len1 + len2 )
+		{
+			fprintf( stderr, "\nReallocating.." );
+			*c->alloclen = ( len1 + len2 ) + 1000;
+			for( i=0; i<c->nseq; i++ )
+			{
+				aseq[i] = realloc( aseq[i], *c->alloclen + 10 );
+				if( !aseq[i] ) oom();
+			}
+			c->gaplen = realloc( c->gaplen, ( *c->alloclen + 10 ) * sizeof( int ) );
+			c->gapmap = realloc( c->gapmap, ( *c->alloclen + 10 ) * sizeof( int ) );
+			if( !c->gaplen || !c->gapmap ) oom();
+			fprintf( stderr, "done. *alloclen = %d\n", *c->alloclen );
+		}
+		alloclen = *c->alloclen;
+		if( !o->nevermemsave && !c->memsave && ( len1 > 30000 || len2 > 30000 ) )
+		{
+			fprintf( stderr, "\nlen1=%d, len2=%d, Switching to the memsave mode.\n", len1, len2 );
+			c->memsave = 1;
+		}
+		memsave = c->memsave;
+	}
+
+	clus1 = gather( mem0, aseq, t->mseq1, t->effarr1, c->eff, &orieff1 );
+	clus2 = gather( mem1, aseq, t->mseq2, t->effarr2, c->eff, &orieff2 );
+
+	/* --add: the existing alignment loses its all-gap columns for the
+	 * merge; they are put back afterwards */
+	len1nocommongap = len1;
+	if( moa == '1' )
+	{
+		add_findcommongaps( clus2, t->mseq2, c->gapmap );
+		add_commongappick( clus2, t->mseq2 );
+	}
+	else if( moa == '2' )
+	{
+		add_findcommongaps( clus1, t->mseq1, c->gapmap );
+		add_commongappick( clus1, t->mseq1 );
+		len1nocommongap = (int)strlen( t->mseq1[0] );
+	}
+
+	if( l < 500 || l % 100 == 0 ) fprintf( stderr, "\rSTEP % 5d / %d ", l+1, c->nseq-1 );
+
+	dp_profile_args_default( &pa, sc, dyn );
+	pa.headgp = pa.tailgp = o->outgap;
+	pa.firstmem = mem0[0];
+	pa.calledbyfulltreebase = 1;
+	pa.cpmxchild0 = cpmxchild0;
+	pa.cpmxchild1 = cpmxchild1;
+	pa.cpmxresult = c->cpmxhist + l;
+	pa.orieff1 = orieff1;
+	pa.orieff2 = orieff2;
+	pa.legacygapcost = o->legacygapcost;
+	pa.gapchar = gapchar;
+	fa.gapchar = gapchar;
+
+	ffttry = ( c->nlen[m1] > clus1 && c->nlen[m2] > clus2 );
+	if( o->force_fft || ( o->use_fft && ffttry ) )
+	{
+		if( l < 500 || l % 100 == 0 ) fprintf( stderr, " f\b\b" );
+		if( memsave )
+			dp_falign_long( t->ws, sc, &fa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, alloclen, c->fftlog+m1 );
+		else
+			dp_falign( t->ws, sc, &fa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, alloclen, c->fftlog+m1 );
+	}
+	else
+	{
+		if( l < 500 || l % 100 == 0 ) fprintf( stderr, " d\b\b" );
+		c->fftlog[m1] = 0;
+		if( memsave )
+			dp_align_profile_memsave( sc, &pa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, alloclen );
+		else if( clus1 == 1 && clus2 == 1 )
+			dp_align11( t->ws, sc, dyn, t->mseq1[0], t->mseq2[0], alloclen, o->outgap, o->outgap, gapchar );
+		else
+			dp_align_profile( t->ws, sc, &pa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, alloclen );
+	}
+	c->nlen[m1] = 0.5 * ( c->nlen[m1] + c->nlen[m2] );
+
+	if( moa == '1' )
+	{
+		fprintf( stderr, "Check source!!!\n" );
+		exit( 1 );
+	}
+	if( moa == '2' )
+	{
+		int gapmaplen = (int)strlen( t->mseq1[0] ) - len1nocommongap + len1, m;
+		add_adjustgapmap( gapmaplen, c->gapmap, t->mseq1[0] );
+		add_restorecommongaps( c->nseq, c->nseq-(clus1+clus2), aseq, mem0, mem1, c->gapmap, alloclen, '-' );
+		add_findnewgaps( clus1, 0, t->mseq1, c->gaplen );
+		add_insertnewgaps( t->ws, sc, c->nseq, c->alreadyaligned, aseq, mem0, mem1, c->gaplen, c->gapmap, alloclen,
+		                   memsave ? 'M' : 'A', '-', o->legacygapcost );
+		add_eq2dash( t->mseq1, clus1 );
+		add_eq2dash( t->mseq2, clus2 );
+		for( i=0; (m=mem1[i])>-1; i++ ) c->alreadyaligned[m] = 1;
+	}
+	return 0;
+}
+
 static void merge_along_tree( const progressive_opts *o, const scoring *sc, int nseq, int *nlen,
                               char **aseq, int *alloclen, const guide_step *steps, const double *eff,
                               const char *mergeoralign )
 {
-	dp_workspace *ws = dp_workspace_new();
-	double (*dyn)[26] = (double (*)[26])sc->n_dis_consweight_multi;
-	double *effarr1 = xcalloc( nseq, sizeof( double ) );
-	double *effarr2 = xcalloc( nseq, sizeof( double ) );
-	char **mseq1 = xcalloc( nseq, sizeof( char * ) );
-	char **mseq2 = xcalloc( nseq, sizeof( char * ) );
-	int *fftlog = xcalloc( nseq, sizeof( int ) );
-	double ***cpmxhist = xcalloc( nseq, sizeof( double ** ) );
-	int **members = guide_tree_members( nseq, steps );
-	int memsave = 0;   /* switched on for the rest of this tree once a group gets very long */
-	dp_fft_args fa;
-	int l, i;
-	int *gaplen = xcalloc( *alloclen+10, sizeof( int ) );
-	int *gapmap = xcalloc( *alloclen+10, sizeof( int ) );
-	int *alreadyaligned = xcalloc( nseq, sizeof( int ) );
+	merge_ctx c;
+	int nthreads = par_nthreads( o->nthreadstb ), nsteps = nseq - 1, l, i, t;
+	int *child0, *child1;
 
-	for( i=0; i<nseq; i++ ) alreadyaligned[i] = ( i < nseq - o->nadd );
+	/* --add merges change rows outside the merged groups; very long
+	 * sequences would switch to the memsave aligner (see merge_step) */
+	if( o->nadd ) nthreads = 1;
+	else if( nthreads > nseq / 2 ) nthreads = nseq / 2 > 1 ? nseq / 2 : 1;
 
-	memset( &fa, 0, sizeof fa );
-	fa.dyn = dyn;
-	fa.outgap = o->outgap;
-	fa.fftscore = 1;
-	fa.legacygapcost = o->legacygapcost;
-
-	for( l=0; l<nseq; l++ ) fftlog[l] = 1;
-
-	for( l=0; l<nseq-1; l++ )
+	memset( &c, 0, sizeof c );
+	c.o = o;
+	c.sc = sc;
+	c.nseq = nseq;
+	c.nlen = nlen;
+	c.aseq = aseq;
+	c.alloclen = alloclen;
+	c.steps = steps;
+	c.eff = eff;
+	c.mergeoralign = mergeoralign;
+	c.fftlog = xcalloc( nseq, sizeof( int ) );
+	c.cpmxhist = xcalloc( nseq, sizeof( double ** ) );
+	c.members = guide_tree_members( nseq, steps );
+	c.gaplen = xcalloc( *alloclen+10, sizeof( int ) );
+	c.gapmap = xcalloc( *alloclen+10, sizeof( int ) );
+	c.alreadyaligned = xcalloc( nseq, sizeof( int ) );
+	c.th = xcalloc( nthreads, sizeof( merge_thread ) );
+	for( t=0; t<nthreads; t++ )
 	{
-		const guide_step *st = steps + l;
-		int m1 = st->member[0], m2 = st->member[1];
-		int leaf0[2] = { m1, -1 }, leaf1[2] = { m2, -1 };
-		const int *mem0 = st->child[0] == -1 ? leaf0 : members[st->child[0]];
-		const int *mem1 = st->child[1] == -1 ? leaf1 : members[st->child[1]];
-		double ***cpmxchild0 = st->child[0] == -1 ? NULL : cpmxhist + st->child[0];
-		double ***cpmxchild1 = st->child[1] == -1 ? NULL : cpmxhist + st->child[1];
-		int len1, len2, len1nocommongap;
-		int clus1, clus2, ffttry;
-		double orieff1, orieff2;
-		dp_profile_args pa;
-		char moa = mergeoralign ? mergeoralign[l] : 'a';
-		char gapchar = ( moa == '1' || moa == '2' ) ? '=' : '-';   /* newgapstr */
-
-		if( moa == 'n' ) continue;
-
-		len1 = (int)strlen( aseq[m1] );
-		len2 = (int)strlen( aseq[m2] );
-		if( *alloclen < len1 + len2 )
-		{
-			fprintf( stderr, "\nReallocating.." );
-			*alloclen = ( len1 + len2 ) + 1000;
-			for( i=0; i<nseq; i++ )
-			{
-				aseq[i] = realloc( aseq[i], *alloclen + 10 );
-				if( !aseq[i] ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
-			}
-			gaplen = realloc( gaplen, ( *alloclen + 10 ) * sizeof( int ) );
-			gapmap = realloc( gapmap, ( *alloclen + 10 ) * sizeof( int ) );
-			if( !gaplen || !gapmap ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
-			fprintf( stderr, "done. *alloclen = %d\n", *alloclen );
-		}
-
-		clus1 = gather( mem0, aseq, mseq1, effarr1, eff, &orieff1 );
-		clus2 = gather( mem1, aseq, mseq2, effarr2, eff, &orieff2 );
-
-		/* --add: the existing alignment loses its all-gap columns for the
-		 * merge; they are put back afterwards */
-		len1nocommongap = len1;
-		if( moa == '1' )
-		{
-			add_findcommongaps( clus2, mseq2, gapmap );
-			add_commongappick( clus2, mseq2 );
-		}
-		else if( moa == '2' )
-		{
-			add_findcommongaps( clus1, mseq1, gapmap );
-			add_commongappick( clus1, mseq1 );
-			len1nocommongap = (int)strlen( mseq1[0] );
-		}
-
-		if( l < 500 || l % 100 == 0 ) fprintf( stderr, "\rSTEP % 5d / %d ", l+1, nseq-1 );
-
-		if( !o->nevermemsave && !memsave && ( len1 > 30000 || len2 > 30000 ) )
-		{
-			fprintf( stderr, "\nlen1=%d, len2=%d, Switching to the memsave mode.\n", len1, len2 );
-			memsave = 1;
-		}
-
-		dp_profile_args_default( &pa, sc, dyn );
-		pa.headgp = pa.tailgp = o->outgap;
-		pa.firstmem = mem0[0];
-		pa.calledbyfulltreebase = 1;
-		pa.cpmxchild0 = cpmxchild0;
-		pa.cpmxchild1 = cpmxchild1;
-		pa.cpmxresult = cpmxhist + l;
-		pa.orieff1 = orieff1;
-		pa.orieff2 = orieff2;
-		pa.legacygapcost = o->legacygapcost;
-		pa.gapchar = gapchar;
-		fa.gapchar = gapchar;
-
-		ffttry = ( nlen[m1] > clus1 && nlen[m2] > clus2 );
-		if( o->force_fft || ( o->use_fft && ffttry ) )
-		{
-			if( l < 500 || l % 100 == 0 ) fprintf( stderr, " f\b\b" );
-			if( memsave )
-				dp_falign_long( ws, sc, &fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, fftlog+m1 );
-			else
-				dp_falign( ws, sc, &fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen, fftlog+m1 );
-		}
-		else
-		{
-			if( l < 500 || l % 100 == 0 ) fprintf( stderr, " d\b\b" );
-			fftlog[m1] = 0;
-			if( memsave )
-				dp_align_profile_memsave( sc, &pa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen );
-			else if( clus1 == 1 && clus2 == 1 )
-				dp_align11( ws, sc, dyn, mseq1[0], mseq2[0], *alloclen, o->outgap, o->outgap, gapchar );
-			else
-				dp_align_profile( ws, sc, &pa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen );
-		}
-		nlen[m1] = 0.5 * ( nlen[m1] + nlen[m2] );
-
-		if( moa == '1' )
-		{
-			fprintf( stderr, "Check source!!!\n" );
-			exit( 1 );
-		}
-		if( moa == '2' )
-		{
-			int gapmaplen = (int)strlen( mseq1[0] ) - len1nocommongap + len1, m;
-			add_adjustgapmap( gapmaplen, gapmap, mseq1[0] );
-			add_restorecommongaps( nseq, nseq-(clus1+clus2), aseq, mem0, mem1, gapmap, *alloclen, '-' );
-			add_findnewgaps( clus1, 0, mseq1, gaplen );
-			add_insertnewgaps( ws, sc, nseq, alreadyaligned, aseq, mem0, mem1, gaplen, gapmap, *alloclen,
-			                   memsave ? 'M' : 'A', '-', o->legacygapcost );
-			add_eq2dash( mseq1, clus1 );
-			add_eq2dash( mseq2, clus2 );
-			for( i=0; (m=mem1[i])>-1; i++ ) alreadyaligned[m] = 1;
-		}
+		c.th[t].ws = dp_workspace_new();
+		c.th[t].effarr1 = xcalloc( nseq, sizeof( double ) );
+		c.th[t].effarr2 = xcalloc( nseq, sizeof( double ) );
+		c.th[t].mseq1 = xcalloc( nseq, sizeof( char * ) );
+		c.th[t].mseq2 = xcalloc( nseq, sizeof( char * ) );
 	}
 
-	free( gaplen );
-	free( gapmap );
-	free( alreadyaligned );
-	dp_workspace_free( ws );
-	for( l=0; l<nseq-1; l++ ) dp_profile_cache_free( cpmxhist[l] );
-	free( cpmxhist );
-	guide_tree_members_free( nseq, members );
-	free( effarr1 );
-	free( effarr2 );
-	free( mseq1 );
-	free( mseq2 );
-	free( fftlog );
+	for( i=0; i<nseq; i++ ) c.alreadyaligned[i] = ( i < nseq - o->nadd );
+
+	c.fa.dyn = (double (*)[26])sc->n_dis_consweight_multi;
+	c.fa.outgap = o->outgap;
+	c.fa.fftscore = 1;
+	c.fa.legacygapcost = o->legacygapcost;
+
+	for( l=0; l<nseq; l++ ) c.fftlog[l] = 1;
+
+	child0 = xcalloc( nsteps, sizeof( int ) );
+	child1 = xcalloc( nsteps, sizeof( int ) );
+	for( l=0; l<nsteps; l++ )
+	{
+		child0[l] = steps[l].child[0];
+		child1[l] = steps[l].child[1];
+	}
+	if( nthreads > 1 )
+	{
+		/* keep the input to redo the whole tree serially if needed */
+		char **save = xcalloc( nseq, sizeof( char * ) );
+		int *savenlen = xcalloc( nseq, sizeof( int ) );
+		c.rowcap = xcalloc( nseq, sizeof( int ) );
+		for( i=0; i<nseq; i++ )
+		{
+			save[i] = xcalloc( strlen( aseq[i] ) + 1, 1 );
+			strcpy( save[i], aseq[i] );
+			savenlen[i] = nlen[i];
+			c.rowcap[i] = *alloclen + 10;
+		}
+		c.parallel = 1;
+		if( par_tree( nthreads, nsteps, child0, child1, merge_step, &c ) )
+		{
+			/* a group got very long: redo serially, as upstream */
+			c.parallel = 0;
+			for( i=0; i<nseq; i++ )
+			{
+				strcpy( aseq[i], save[i] );
+				nlen[i] = savenlen[i];
+				c.fftlog[i] = 1;
+			}
+			for( l=0; l<nsteps; l++ ) { dp_profile_cache_free( c.cpmxhist[l] ); c.cpmxhist[l] = NULL; }
+			/* rows have different capacities now; give them all *alloclen */
+			for( i=0; i<nseq; i++ )
+				if( c.rowcap[i] < *alloclen + 10 )
+				{
+					aseq[i] = realloc( aseq[i], *alloclen + 10 );
+					if( !aseq[i] ) oom();
+				}
+		}
+		for( i=0; i<nseq; i++ ) free( save[i] );
+		free( save );
+		free( savenlen );
+		free( c.rowcap );
+		c.rowcap = NULL;
+	}
+	/* serial steps never fail */
+	if( !c.parallel && par_tree( 1, nsteps, child0, child1, merge_step, &c ) ) abort();
+	free( child0 );
+	free( child1 );
+
+	for( t=0; t<nthreads; t++ )
+	{
+		dp_workspace_free( c.th[t].ws );
+		free( c.th[t].effarr1 );
+		free( c.th[t].effarr2 );
+		free( c.th[t].mseq1 );
+		free( c.th[t].mseq2 );
+	}
+	free( c.th );
+	free( c.gaplen );
+	free( c.gapmap );
+	free( c.alreadyaligned );
+	for( l=0; l<nseq-1; l++ ) dp_profile_cache_free( c.cpmxhist[l] );
+	free( c.cpmxhist );
+	guide_tree_members_free( nseq, c.members );
+	free( c.fftlog );
 }
 
 /* ---- driver ------------------------------------------------------------- */
@@ -329,7 +490,7 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 	for( i=0; i<nseq; i++ ) nlen[i] = (int)strlen( seq[i] );
 
 	fprintf( stderr, "\n\nMaking a distance matrix ..\n" );
-	mtx = kmer_distance_matrix( sc, nseq, seq, &nunknown );
+	mtx = kmer_distance_matrix( sc, nseq, seq, &nunknown, o->nthreads );
 	if( nunknown ) fprintf( stderr, "\nThere are %d ambiguous characters.\n", nunknown );
 
 	if( nadd )
@@ -400,7 +561,7 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		if( calcpairdists )
 		{
 			fprintf( stderr, "Making a distance matrix from msa.. \n" );
-			msa_distances( sc, nseq, bseq, selfscore, mtx );
+			msa_distances( sc, nseq, bseq, selfscore, mtx, o->nthreads );
 			fprintf( stderr, "\ndone.\n\n" );
 			free( selfscore ); selfscore = NULL;
 			for( i=0; i<nseq; i++ ) free( bseq[i] );

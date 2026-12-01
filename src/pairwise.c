@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "pairwise.h"
+#include "parallel.h"
 #include "dpalign.h"
 #include "spscore.h"
 
@@ -31,6 +32,7 @@ void pairwise_opts_default( pairwise_opts *o )
 	o->naivescore = 0;
 	o->store_localhom = 1;
 	o->outgap = 1;
+	o->nthreads = 0;
 }
 
 /* ---- scratch memory ------------------------------------------------------ */
@@ -703,243 +705,230 @@ static int removex( char *d, const char *m )
 	return val;
 }
 
+/* ---- all pairs ----------------------------------------------------------- */
+
+/* scratch memory of one thread */
+typedef struct {
+	pw_ws w;
+	dp_workspace *ws;
+	char *aseq0, *aseq1, *dumseq1, *dumseq2;
+} pw_thread;
+
+typedef struct {
+	const pairwise_opts *o;
+	const scoring *sc;
+	enum pairwise_alg alg;
+	int nseq, norg, alloclen, rect;   /* rect: pairs i < norg <= j, rectangular tables */
+	char **bseq, **dseq;
+	int *thereisxineachseq;
+	double *selfscore;
+	double **dist;
+	localhom **lh;
+	pw_thread *th;
+} pw_ctx;
+
+/* the preprocessing of pairlocalalign: ungapped copies, and copies
+ * without X for BLOSUM protein matrices (scores), self scores */
+static void pw_ctx_init( pw_ctx *c, const pairwise_opts *o, const scoring *sc, int nseq, char **seqin )
+{
+	int i, nlenmax = 0;
+	memset( c, 0, sizeof *c );
+	c->o = o;
+	c->sc = sc;
+	c->alg = o->alg;
+	c->nseq = nseq;
+	for( i=0; i<nseq; i++ )
+	{
+		int l = (int)strlen( seqin[i] );
+		if( l > nlenmax ) nlenmax = l;
+	}
+	c->alloclen = nlenmax*2;
+	c->thereisxineachseq = xcalloc( nseq, sizeof( int ) );
+	c->bseq = xcalloc( nseq, sizeof( char * ) );
+	c->dseq = xcalloc( nseq, sizeof( char * ) );
+	c->selfscore = xcalloc( nseq, sizeof( double ) );
+	for( i=0; i<nseq; i++ )
+	{
+		const char *p;
+		char *q;
+		c->bseq[i] = xcalloc( c->alloclen+10, 1 );
+		c->dseq[i] = xcalloc( c->alloclen+10, 1 );
+		for( p=seqin[i], q=c->bseq[i]; *p; p++ ) if( *p != '-' ) *q++ = *p;
+		*q = 0;
+		if( sc->seqtype == 'p' && sc->scoremtx == 1 )
+			c->thereisxineachseq[i] = removex( c->dseq[i], c->bseq[i] );
+		else
+		{
+			strcpy( c->dseq[i], c->bseq[i] );
+			c->thereisxineachseq[i] = 0;
+		}
+	}
+}
+
+static void pw_ctx_selfscores( pw_ctx *c )
+{
+	int i;
+	for( i=0; i<c->nseq; i++ )
+	{
+		const char *pt;
+		double pscore = 0.0;
+		for( pt=c->bseq[i]; *pt; pt++ )
+			pscore += c->sc->amino_dis[(unsigned char)*pt][(unsigned char)*pt];
+		c->selfscore[i] = pscore;
+	}
+}
+
+static void pw_ctx_threads( pw_ctx *c, int nthreads, int needws )
+{
+	int t;
+	c->th = xcalloc( nthreads, sizeof( pw_thread ) );
+	for( t=0; t<nthreads; t++ )
+	{
+		pw_thread *th = c->th + t;
+		pw_set_matrix( &th->w, c->sc, (double (*)[26])c->sc->n_dis_consweight_multi );
+		if( needws ) th->ws = dp_workspace_new();
+		th->aseq0 = xcalloc( c->alloclen+10, 1 );
+		th->aseq1 = xcalloc( c->alloclen+10, 1 );
+		if( c->alg == PAIRWISE_GENAF )
+		{
+			th->dumseq1 = xcalloc( c->alloclen+10, 1 );
+			th->dumseq2 = xcalloc( c->alloclen+10, 1 );
+		}
+	}
+}
+
+static void pw_ctx_free( pw_ctx *c, int nthreads )
+{
+	int i, t;
+	for( t=0; t<nthreads; t++ )
+	{
+		pw_thread *th = c->th + t;
+		free( th->aseq0 ); free( th->aseq1 ); free( th->dumseq1 ); free( th->dumseq2 );
+		pw_ws_free( &th->w );
+		if( th->ws ) dp_workspace_free( th->ws );
+	}
+	free( c->th );
+	for( i=0; i<c->nseq; i++ ) { free( c->bseq[i] ); free( c->dseq[i] ); }
+	free( c->bseq ); free( c->dseq );
+	free( c->selfscore );
+	free( c->thereisxineachseq );
+}
+
+/* one pair: distance, and the blocks into *lhpt */
+static double pw_pair( pw_ctx *c, pw_thread *t, int i, int j, localhom *lhpt )
+{
+	const pairwise_opts *o = c->o;
+	const scoring *sc = c->sc;
+	double (*dyn)[26] = (double (*)[26])sc->n_dis_consweight_multi;
+	char *aseq0 = t->aseq0, *aseq1 = t->aseq1;
+	int off1, off2, dum1, dum2, thereisx;
+	double pscore = 0.0;
+
+	if( c->bseq[i][0] == 0 || c->bseq[j][0] == 0 ) return 3.0;
+	strcpy( aseq0, c->bseq[i] );
+	strcpy( aseq1, c->bseq[j] );
+	thereisx = c->thereisxineachseq[i] + c->thereisxineachseq[j];
+	off1 = off2 = 0;
+
+	switch( c->alg )
+	{
+		case PAIRWISE_GLOBAL:
+			if( o->naivescore )
+			{
+				dp_align11( t->ws, sc, dyn, aseq0, aseq1, c->alloclen, o->outgap, o->outgap, '-' );
+				pscore = sp_pairscore( sc, aseq0, aseq1, 0 );
+			}
+			else if( o->store_localhom )
+			{
+				pscore = dp_align11( t->ws, sc, dyn, aseq0, aseq1, c->alloclen, o->outgap, o->outgap, '-' );
+				if( thereisx ) pscore = global_noalign( &t->w, sc->penalty, sc->penalty_ex, c->dseq[i], c->dseq[j] );
+			}
+			else
+				pscore = global_noalign( &t->w, sc->penalty, sc->penalty_ex, c->dseq[i], c->dseq[j] );
+			off1 = off2 = 0;
+			break;
+		case PAIRWISE_GENAF:
+			if( o->naivescore )
+			{
+				genaf_align( &t->w, sc, aseq0, aseq1, c->alloclen, &off1, &off2 );
+				pscore = sp_pairscore( sc, aseq0, aseq1, 0 );
+			}
+			else
+			{
+				pscore = genaf_align( &t->w, sc, aseq0, aseq1, c->alloclen, &off1, &off2 );
+				if( thereisx )
+				{
+					strcpy( t->dumseq1, c->dseq[i] );
+					strcpy( t->dumseq2, c->dseq[j] );
+					pscore = genaf_align( &t->w, sc, t->dumseq1, t->dumseq2, c->alloclen, &dum1, &dum2 );
+				}
+			}
+			break;
+		case PAIRWISE_LOCAL:
+		default:
+			if( o->naivescore )
+			{
+				local_align( &t->w, sc, 0.0, aseq0, aseq1, c->alloclen, &off1, &off2 );
+				pscore = sp_pairscore( sc, aseq0, aseq1, 0 );
+			}
+			else if( o->store_localhom )
+			{
+				pscore = local_align( &t->w, sc, 0.0, aseq0, aseq1, c->alloclen, &off1, &off2 );
+				if( thereisx ) pscore = local_noalign( &t->w, sc, c->dseq[i], c->dseq[j] );
+			}
+			else
+				pscore = local_noalign( &t->w, sc, c->dseq[i], c->dseq[j] );
+			break;
+	}
+
+	if( aseq0[0] != 0 && aseq1[0] != 0 )
+	{
+		if( o->store_localhom )
+			lh_put( sc, aseq0, aseq1, lhpt, off1, off2, 'h' );
+		return score2dist( pscore, c->selfscore[i], c->selfscore[j] );
+	}
+	return 2.0;
+}
+
+static void pw_row( void *vctx, int tid, int i )
+{
+	pw_ctx *c = vctx;
+	int j, j0 = c->rect ? c->norg : i+1, base = c->rect ? c->norg : i;
+	fprintf( stderr, "% 5d / %d\r", i, c->nseq );
+	for( j=j0; j<c->nseq; j++ )
+		c->dist[i][j-base] = pw_pair( c, c->th + tid, i, j, c->lh ? c->lh[i]+j-base : NULL );
+}
+
 /* pairlocalalign -Y (alg 'Y', nadd > 0): local alignment of every existing
  * sequence i < nseq-nadd with every added one j; dist[i][j-norg] and
  * lh[i][j-norg] (rectangular tables). */
 void pairwise_add( const pairwise_opts *o, const scoring *sc, int nseq, int nadd, char **seqin,
                    double **dist, localhom **lh )
 {
-	int i, j, nlenmax = 0, alloclen, off1, off2, thereisx, norg = nseq - nadd;
-	int *thereisxineachseq = xcalloc( nseq, sizeof( int ) );
-	char **bseq = xcalloc( nseq, sizeof( char * ) ), **dseq = xcalloc( nseq, sizeof( char * ) );
-	char *aseq0, *aseq1;
-	double *selfscore = xcalloc( nseq, sizeof( double ) ), pscore;
-	pw_ws w;
-
-	memset( &w, 0, sizeof w );
-	pw_set_matrix( &w, sc, (double (*)[26])sc->n_dis_consweight_multi );
-
-	for( i=0; i<nseq; i++ )
-	{
-		int l = (int)strlen( seqin[i] );
-		if( l > nlenmax ) nlenmax = l;
-	}
-	alloclen = nlenmax*2;
-	aseq0 = xcalloc( alloclen+10, 1 );
-	aseq1 = xcalloc( alloclen+10, 1 );
-
-	for( i=0; i<nseq; i++ )
-	{
-		const char *p;
-		char *q;
-		bseq[i] = xcalloc( alloclen+10, 1 );
-		dseq[i] = xcalloc( alloclen+10, 1 );
-		for( p=seqin[i], q=bseq[i]; *p; p++ ) if( *p != '-' ) *q++ = *p;
-		*q = 0;
-		if( sc->seqtype == 'p' && sc->scoremtx == 1 )
-			thereisxineachseq[i] = removex( dseq[i], bseq[i] );
-		else
-		{
-			strcpy( dseq[i], bseq[i] );
-			thereisxineachseq[i] = 0;
-		}
-	}
-
-	for( i=0; i<nseq; i++ )
-	{
-		const char *pt;
-		pscore = 0.0;
-		for( pt=bseq[i]; *pt; pt++ )
-			pscore += sc->amino_dis[(unsigned char)*pt][(unsigned char)*pt];
-		selfscore[i] = pscore;
-	}
-
-	for( i=0; i<norg; i++ )
-	{
-		fprintf( stderr, "% 5d / %d\r", i, nseq );
-		for( j=norg; j<nseq; j++ )
-		{
-			if( bseq[i][0] == 0 || bseq[j][0] == 0 )
-			{
-				dist[i][j-norg] = 3.0;
-				continue;
-			}
-			strcpy( aseq0, bseq[i] );
-			strcpy( aseq1, bseq[j] );
-			thereisx = thereisxineachseq[i] + thereisxineachseq[j];
-			off1 = off2 = 0;
-			if( o->naivescore )
-			{
-				local_align( &w, sc, 0.0, aseq0, aseq1, alloclen, &off1, &off2 );
-				pscore = sp_pairscore( sc, aseq0, aseq1, 0 );
-			}
-			else if( o->store_localhom )
-			{
-				pscore = local_align( &w, sc, 0.0, aseq0, aseq1, alloclen, &off1, &off2 );
-				if( thereisx ) pscore = local_noalign( &w, sc, dseq[i], dseq[j] );
-			}
-			else
-				pscore = local_noalign( &w, sc, dseq[i], dseq[j] );
-
-			if( aseq0[0] != 0 && aseq1[0] != 0 )
-			{
-				if( o->store_localhom )
-					lh_put( sc, aseq0, aseq1, lh[i]+j-norg, off1, off2, 'h' );
-				pscore = score2dist( pscore, selfscore[i], selfscore[j] );
-			}
-			else
-				pscore = 2.0;
-			dist[i][j-norg] = pscore;
-		}
-	}
-
-	for( i=0; i<nseq; i++ ) { free( bseq[i] ); free( dseq[i] ); }
-	free( bseq ); free( dseq );
-	free( aseq0 ); free( aseq1 );
-	free( selfscore );
-	free( thereisxineachseq );
-	pw_ws_free( &w );
+	pw_ctx c;
+	int nthreads = par_nthreads( o->nthreads );
+	pw_ctx_init( &c, o, sc, nseq, seqin );
+	c.alg = PAIRWISE_LOCAL;
+	c.rect = 1;
+	c.norg = nseq - nadd;
+	c.dist = dist;
+	c.lh = lh;
+	pw_ctx_selfscores( &c );
+	pw_ctx_threads( &c, nthreads, 0 );
+	par_for( nthreads, c.norg, pw_row, &c );
+	pw_ctx_free( &c, nthreads );
 }
 
 void pairwise_all( const pairwise_opts *o, const scoring *sc, int nseq, char **seqin, double **dist, localhom **lh )
 {
-	int i, j, nlenmax = 0, alloclen, off1, off2, dum1, dum2, thereisx;
-	int *thereisxineachseq = xcalloc( nseq, sizeof( int ) );
-	char **bseq = xcalloc( nseq, sizeof( char * ) ), **dseq = xcalloc( nseq, sizeof( char * ) );
-	char *aseq0, *aseq1, *dumseq1 = NULL, *dumseq2 = NULL;
-	double *selfscore = xcalloc( nseq, sizeof( double ) ), pscore;
-	double (*dyn)[26] = (double (*)[26])sc->n_dis_consweight_multi;
-	pw_ws w;
-	dp_workspace *ws = dp_workspace_new();
-
-	memset( &w, 0, sizeof w );
-	pw_set_matrix( &w, sc, dyn );
-
-	for( i=0; i<nseq; i++ )
-	{
-		int l = (int)strlen( seqin[i] );
-		if( l > nlenmax ) nlenmax = l;
-	}
-	alloclen = nlenmax*2;
-	aseq0 = xcalloc( alloclen+10, 1 );
-	aseq1 = xcalloc( alloclen+10, 1 );
-	if( o->alg == PAIRWISE_GENAF )
-	{
-		dumseq1 = xcalloc( alloclen+10, 1 );
-		dumseq2 = xcalloc( alloclen+10, 1 );
-	}
-
-	/* gappick0, and removex for BLOSUM protein matrices */
-	for( i=0; i<nseq; i++ )
-	{
-		const char *p;
-		char *q;
-		bseq[i] = xcalloc( alloclen+10, 1 );
-		dseq[i] = xcalloc( alloclen+10, 1 );
-		for( p=seqin[i], q=bseq[i]; *p; p++ ) if( *p != '-' ) *q++ = *p;
-		*q = 0;
-		if( sc->seqtype == 'p' && sc->scoremtx == 1 )
-			thereisxineachseq[i] = removex( dseq[i], bseq[i] );
-		else
-		{
-			strcpy( dseq[i], bseq[i] );
-			thereisxineachseq[i] = 0;
-		}
-	}
-
+	pw_ctx c;
+	int nthreads = par_nthreads( o->nthreads );
+	pw_ctx_init( &c, o, sc, nseq, seqin );
+	c.dist = dist;
+	c.lh = lh;
 	fprintf( stderr, "All-to-all alignment.\n" );
-	for( i=0; i<nseq; i++ )
-	{
-		const char *pt;
-		pscore = 0.0;
-		for( pt=bseq[i]; *pt; pt++ )
-			pscore += sc->amino_dis[(unsigned char)*pt][(unsigned char)*pt];
-		selfscore[i] = pscore;
-	}
-
-	for( i=0; i<nseq-1; i++ )
-	{
-		fprintf( stderr, "% 5d / %d\r", i, nseq );
-		for( j=i+1; j<nseq; j++ )
-		{
-			if( bseq[i][0] == 0 || bseq[j][0] == 0 )
-			{
-				dist[i][j-i] = 3.0;
-				continue;
-			}
-			strcpy( aseq0, bseq[i] );
-			strcpy( aseq1, bseq[j] );
-			thereisx = thereisxineachseq[i] + thereisxineachseq[j];
-			off1 = off2 = 0;
-
-			switch( o->alg )
-			{
-				case PAIRWISE_GLOBAL:
-					if( o->naivescore )
-					{
-						dp_align11( ws, sc, dyn, aseq0, aseq1, alloclen, o->outgap, o->outgap, '-' );
-						pscore = sp_pairscore( sc, aseq0, aseq1, 0 );
-					}
-					else if( o->store_localhom )
-					{
-						pscore = dp_align11( ws, sc, dyn, aseq0, aseq1, alloclen, o->outgap, o->outgap, '-' );
-						if( thereisx ) pscore = global_noalign( &w, sc->penalty, sc->penalty_ex, dseq[i], dseq[j] );
-					}
-					else
-						pscore = global_noalign( &w, sc->penalty, sc->penalty_ex, dseq[i], dseq[j] );
-					off1 = off2 = 0;
-					break;
-				case PAIRWISE_GENAF:
-					if( o->naivescore )
-					{
-						genaf_align( &w, sc, aseq0, aseq1, alloclen, &off1, &off2 );
-						pscore = sp_pairscore( sc, aseq0, aseq1, 0 );
-					}
-					else
-					{
-						pscore = genaf_align( &w, sc, aseq0, aseq1, alloclen, &off1, &off2 );
-						if( thereisx )
-						{
-							strcpy( dumseq1, dseq[i] );
-							strcpy( dumseq2, dseq[j] );
-							pscore = genaf_align( &w, sc, dumseq1, dumseq2, alloclen, &dum1, &dum2 );
-						}
-					}
-					break;
-				case PAIRWISE_LOCAL:
-				default:
-					if( o->naivescore )
-					{
-						local_align( &w, sc, 0.0, aseq0, aseq1, alloclen, &off1, &off2 );
-						pscore = sp_pairscore( sc, aseq0, aseq1, 0 );
-					}
-					else if( o->store_localhom )
-					{
-						pscore = local_align( &w, sc, 0.0, aseq0, aseq1, alloclen, &off1, &off2 );
-						if( thereisx ) pscore = local_noalign( &w, sc, dseq[i], dseq[j] );
-					}
-					else
-						pscore = local_noalign( &w, sc, dseq[i], dseq[j] );
-					break;
-			}
-
-			if( aseq0[0] != 0 && aseq1[0] != 0 )
-			{
-				if( o->store_localhom )
-					lh_put( sc, aseq0, aseq1, lh[i]+j-i, off1, off2, 'h' );
-				pscore = score2dist( pscore, selfscore[i], selfscore[j] );
-			}
-			else
-				pscore = 2.0;
-			dist[i][j-i] = pscore;
-		}
-	}
-
-	for( i=0; i<nseq; i++ ) { free( bseq[i] ); free( dseq[i] ); }
-	free( bseq ); free( dseq );
-	free( aseq0 ); free( aseq1 ); free( dumseq1 ); free( dumseq2 );
-	free( selfscore );
-	free( thereisxineachseq );
-	pw_ws_free( &w );
-	dp_workspace_free( ws );
+	pw_ctx_selfscores( &c );
+	pw_ctx_threads( &c, nthreads, 1 );
+	par_for( nthreads, nseq-1, pw_row, &c );
+	pw_ctx_free( &c, nthreads );
 }

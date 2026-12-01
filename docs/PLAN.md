@@ -96,7 +96,7 @@ Rules:
 | M3 | `pairwise` + `tbfast` path → L/G/E-INS-1/i | ✅ +16 (51 cases) |
 | M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | ✅ +13 (64 cases) |
 | M5 | `parttree` | ✅ +2 (66 cases, the whole corpus) |
-| M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | all, faster |
+| M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | ✅ threads (output independent of the thread count) + first kernel work; see M6 result |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -335,6 +335,95 @@ that sets `maxdist` to 0 when the most distant sequence is identical to
 the representative (needs identical sequences aligned differently by pass
 1), and the length tie-break in `dcompare` (needs equal distances and self
 scores with different lengths).
+
+### M6 result
+
+`--thread N` (and `--thread -1` = one thread per online CPU) runs the
+expensive stages on N threads.  **The output never depends on N**: it is
+byte-identical to upstream `--thread 0` (and to upstream `--thread N
+--threadit 0`, upstream's deterministic threaded mode).  Upstream's
+threaded iterative refinement is not reproducible (two `--thread 4` runs
+of FFT-NS-i or L-INS-i give different alignments), so it cannot be a
+target; upstream's threaded progressive stages give the same output as
+single-threaded ones.  Thread counts follow the script: `--thread N` for
+the distances and the all-pairs stage, `--threadtb` (default min(N, 16))
+for the progressive trees, `--threadit` (default min(N, 8)) for the
+refinement.  The caps matter on this machine: with 16 or 32 speculative
+trials, refinement was slower than with 8 (L-INS-i 100 x 400: 13.4 s with
+8 slots, 18.4 s with 16, 28.5 s with 32).
+
+| stage | module | how |
+|---|---|---|
+| 6-mer distances | `kmer.c` | rows in parallel (`par_for`), per-thread tuple tables |
+| distances from an alignment (FFT-NS-2 second tree, dndpre) | `progressive.c`, `refine.c` | rows in parallel |
+| all-pairs alignment (L/G/E-INS, `--addfragments` etc.) | `pairwise.c` | rows in parallel, per-thread workspaces; localhom blocks of row i are written by one thread |
+| progressive merging (FFT-NS, NW-NS, L/G/E-INS) | `progressive.c`, `tbfast.c` | steps run as soon as both children are done (`par_tree`, lowest step first), per-thread `dp_workspace`; rows are reallocated per step for the rows a step owns |
+| iterative refinement (FFT-NS-i, NW-NS-i, x-INS-i) | `refine.c` | speculative: workers run the next trials on the current alignment while one thread commits them in upstream's order; an accepted trial makes later ones stale (dropped, rerun on the new alignment); stale trials stop between Falign segments (`dp_fft_args.cancel`) |
+
+`parallel.c` holds the primitives (`par_for`, `par_run`, `par_tree`,
+`par_sync`).
+
+Why this is exact:
+- Profile reuse in A__align (`previousfirstmem` etc.) is exact: with reuse
+  disabled 300/300 random m1 cases were identical, so per-thread
+  workspaces whose reuse chains differ from the serial one are safe.
+- Each tree step reads and writes only the rows of its own subtree (and
+  `nlen`/`fftlog` of its two representatives, and the `cpmxhist` of its
+  children), so steps on disjoint subtrees are independent.  `alloclen`
+  only sizes buffers.
+- Upstream switches to the memsave aligner for the rest of the tree at the
+  first step (in step order) with a group longer than 30000; this depends
+  on the order of the steps.  A parallel step that would need it aborts
+  the parallel run, and the whole tree is redone serially from a copy.
+- `--add` merges (`mergeoralign` '2') change rows outside the merged
+  groups (`add_insertnewgaps`), so `--add` trees stay serial (upstream also
+  disables threads there: `nthreadtb > 0 && nadd == 0`).
+- In refinement a trial is a function of the current alignment and its
+  branch only (cut, history, convergence and oscillation are evaluated at
+  commit).  The alignment is only changed when no trial is running.
+
+Single-thread kernel work (all exact, see the comments in the code):
+- `sp_pairscore` / `sp_intergroup_score`: every term is an integer
+  (`amino_dis`; `amino_dis_consweight_multi` when `dis_integral`, i.e. no
+  non-integer `-c` weight), so the sums are kept in `long long`; the
+  double result is the same.  `sp_pairscore` walks the strings in place
+  instead of copying them without common gaps.
+- `match_calc`: upstream sums only the non-zero profile entries (sparse
+  tables built on `initialize`); summing all entries in the same order
+  gives the same doubles (the skipped products are +-0) and vectorises.
+- Tried and dropped: splitting the DP inner loop of A__align into a
+  vectorised vertical pass and a serial horizontal pass (slower);
+  `-march=native` (no gain).
+
+Benchmarks (i9-13900K, wall seconds; upstream `--thread 16` is
+upstream's own threading, non-deterministic for the `-i` rows; every
+cmafft output identical to upstream `--thread 0`):
+
+| case | upstream t0 | upstream t16 | cmafft t0 | cmafft t16 |
+|---|---|---|---|---|
+| FFT-NS-2, 2000 x 300 aa | 11.23 | 4.58 | 8.89 | 3.14 |
+| FFT-NS-2, 300 x 1.5 kb DNA | 10.48 | 2.68 | 10.74 | 2.30 |
+| NW-NS-2, 500 x 300 aa | 1.79 | 1.42 | 1.49 | 0.71 |
+| G-INS-1, 100 x 400 aa | 4.16 | 0.49 | 3.31 | 0.34 |
+| L-INS-i, 100 x 400 aa | 37.62 | 11.83 | 29.77 | 12.15 |
+| FFT-NS-i, 100 x 400 aa | 36.06 | 8.60 | 27.38 | 8.13 |
+| FFT-NS-i, 500 x 300 aa | 455.86 | 109.44 | 351.65 | 108.81 |
+
+(Inputs from `tools/gen_testdata.py`'s `evolve`, not in the repo.)  A
+4 x 31 kb + 6 x 600 DNA set with `--thread 8`, with and without `--nofft`,
+is identical too and goes through the memsave fallback (parallel tree
+aborted, redone serially).
+
+Verification: `make check` (now also 50 cases each of m1, m2, m3, m4add,
+m5 with `--thread 4` for cmafft only: `fuzz_compare.py --thread N`).
+Large runs with `--thread 8`: 1000/1000 m1, 1000/1000 m2, 300/300 m3;
+earlier versions of the code: 150 cases of every set with `--thread 4`.
+
+Mutation checks: not dropping stale trials after an accept (38/60 m2
+cases differ); a tree scheduler that ignores the dependencies (45/60 m1,
+18/30 m3); `match_calc` summing in reverse order (1/100 m2: the order of
+additions rarely reaches the output, so the exactness of the dense
+`match_calc` rests on the argument above and on `diff_profile`).
 
 ### Lessons for M2+
 

@@ -24,9 +24,6 @@ struct dp_workspace {
 		double *ogcp1, *ogcp1o, *ogcp2, *ogcp2o, *fgcp1, *fgcp1o, *fgcp2, *fgcp2o;
 		double **cpmx1, **cpmx2;
 		double *gapfreq1, *gapfreq2;
-		double **doublework;   /* sparse copy of the second profile */
-		int **intwork;
-		int nwork;
 		double *scarr;
 		int previousfirstlen, previousicyc, previousfirstmem, previouscall;
 	} pf;

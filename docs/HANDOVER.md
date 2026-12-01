@@ -1,4 +1,4 @@
-# Handover note (2026-11-30, after M5)
+# Handover note (2026-12-01, after M6 threads)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -36,12 +36,22 @@ modes are out of scope. The user is fine with C (no C++).
 - **M5 done**: `--parttree`, `--dpparttree` (+ `--partsize`, `--groupsize`).
   New module `parttree` (splittbfast); `restoreu` now maps records by their
   `_os_<i>_oe_` number; see "M5 result" in PLAN.md.
+- **M6 (threads) done**: `--thread N` / `--thread -1` use N threads in the
+  6-mer and MSA distances, the all-pairs stage, the progressive trees
+  (FFT-NS, NW-NS, x-INS) and the iterative refinement (speculative trials,
+  committed in upstream's order).  Output is identical for every N (=
+  upstream `--thread 0`); upstream's own threaded refinement is not
+  deterministic, so that is the only reproducible target.  New module
+  `parallel` (`par_for`, `par_tree`, `par_run`, `par_sync`).  First
+  exact kernel speedups: integer SP scores, dense `match_calc`.  See "M6
+  result" in PLAN.md (benchmarks, why each part is exact).
 - Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
   option"): `--fastaparttree`, `--memsave`, `--aamatrix`, `--treeout`, `--merge`, `--seed`, `--text`, `--weighti`,
   `--unalignlevel/--allowshift`, `--retree 0` with the pair options, `--add`
   with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`,
   `--addtotop/--addtoroot/--addprofile/--mapout`, `--auto` on >= 20000
-  sequences.  `--thread` is accepted but runs single-threaded (M6).
+  sequences.  Still single-threaded: `addsingle` (`--addfragments` etc.
+  after the pairwise stage), `parttree`, `direction`, the `--add` tree.
 - `make test-all` and `make test` both run all 66 corpus cases now
   (`tests/supported_cases` is the name regex).
 - `--retree 0` (tree output mode upstream: disttbfast `-T`) gives different
@@ -67,7 +77,10 @@ modes are out of scope. The user is fine with C (no C++).
 - `make check` = `make test` (64 cases vs `tests/expected/`) + `make unit`
   (differential tests in `tests/unit/`, linked against upstream objects) +
   100 random `m1`, `m2` and `m3` cases and 50 of each M4/M5 set (`m4add`,
-  `m4frag`, `m4dir`, `m4any`, `m4auto`, `m5`) from `tools/fuzz_compare.py`.
+  `m4frag`, `m4dir`, `m4any`, `m4auto`, `m5`) from `tools/fuzz_compare.py`,
+  and 50 each of m1/m2/m3/m4add/m5 with `--thread 4` (for cmafft only:
+  `fuzz_compare.py --thread N` compares threaded cmafft with the
+  single-threaded oracle).
 - Bigger fuzz: `python3 -I tools/fuzz_compare.py -n 2000 -s <seed> --options m2`.
   Option pools are `OPTION_SETS[...]`; `FORCED[set]` adds one option group
   to every case (m2: a `--maxiterate` value; m3: a pair option and an
@@ -137,12 +150,7 @@ The transplant phase used for M1 (copying upstream into `src/`, unifdef,
 
 ## Uncommitted work
 
-M3, M4 and M5 are finished and verified (`make check` green, 2000/2000
-random m5 cases) but not committed; commit them first (one commit per
-milestone or one combined, the user's choice).  Benchmark: 3000 proteins x
-300 aa `--parttree` 52 s vs upstream 55 s, identical; `--dpparttree` on the
-same data and `--parttree` on 1500 x 1.2 kb DNA identical; `--dpparttree` on
-the DNA set was still running at the end of the session (not verified).
+None (M3-M5 committed as d8c834f, M6 threads as the commit after it).
 
 ## Pitfalls from M5
 
@@ -158,15 +166,31 @@ the DNA set was still running at the end of the session (not verified).
 - A coverage build (`-O0 --coverage`) of cmafft gives the same output as
   `-O3` (checked on 200 m5 cases), so it can be used with the fuzz.
 
-## Next: M6
+## Pitfalls from M6
 
-Threads on per-thread `dp_workspace`, then performance.  Open follow-ups,
-if wanted: `--retree 0` (see State), `--treeout`;
+- The machine is a hybrid i9-13900K (8 P-cores with HT + 16 E-cores);
+  `perf report` prints one section per PMU (`cpu_atom` first, then
+  `cpu_core`); read the second.  Timings with more than ~16 threads are
+  noisy, and a background fuzz run skews every benchmark.
+- An FP-order change in a kernel rarely shows in the output (summing
+  `match_calc` backwards: 1/100 fuzz cases).  Prove exactness (integer
+  sums, +-0 terms) rather than relying on the fuzz; `diff_profile` is the
+  closest check.
+- `perf record -g` failed silently here; plain `perf record` works.
+
+## Next
+
+Performance, single-threaded: A__align's DP loop (`dp_align_profile`,
+~45% of FFT-NS-i) and `match_calc` (~40%) dominate refinement; the DP
+loop is latency-bound on the horizontal chain (a two-pass split was
+slower).  Refinement speedup from threads is limited by accepts: every
+accepted trial drains the running (stale) trials, which cannot stop inside
+Falign; a cancel flag checked inside the DP loops would help.  Threads not
+yet used: `addsingle`, `parttree`, `direction`, the `--add` tree.
+Open follow-ups, if wanted: `--retree 0` (see State), `--treeout`;
 M4 follow-ups: `--add` with L/G/E-INS (tbfast `nadd`),
 `--addfragments` with `--localpair`/`--6merpair` (addsingle without `-d`),
 `--mapout`.  Unverified: upstream's switch to the memsave aligner
 (`alg = 'M'`) is global and stays on for the second guide tree of
 FFT-NS-2, while `progressive.c` resets it per tree; a 3 x 31 kb + 5 x 600
-test gave identical output, so it may not be observable.  Note for M6: upstream disables A__align profile reuse when
-`nthread > 0`, so threaded runs differ numerically from single-threaded
-ones; cmafft currently always runs as `--thread 0`.
+test gave identical output, so it may not be observable.

@@ -52,6 +52,10 @@ typedef struct {
 	double n_dis_consweight_multi[26][26];
 	int amino_dis[128][128];               /* integer score by letter */
 	double amino_dis_consweight_multi[128][128];
+	/* amino_dis_consweight_multi as integers, when every entry is one
+	 * (dis_integral): sums of them are then exact in any order */
+	int dis_integral;
+	int amino_dis_cw_int[128][128];
 
 	double polarity[20], volume[20];       /* normalised, for FFT */
 

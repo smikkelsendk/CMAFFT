@@ -69,6 +69,10 @@ typedef struct {
 	int fftkeika;
 	int memsave;            /* segments with the linear-memory aligner (alg 'M') */
 	char gapchar;           /* gap written by the aligner ('=' for --add); 0 = '-' */
+	/* optional: stop early (leaving the groups half aligned) once
+	 * *cancel != cancel_ver; for speculative work that became useless */
+	const int *cancel;
+	int cancel_ver;
 } dp_fft_args;
 
 /* FFT-anchored group alignment (MAFFT's Falign, algorithm 'A').  *fftlog

@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "refine.h"
+#include "parallel.h"
 #include "dpalign.h"
 #include "halfmtx.h"
 #include "spscore.h"
@@ -63,6 +64,7 @@ void refine_opts_default( refine_opts *o )
 	o->fastathreshold = 0.0;
 	o->nadd = 0;
 	o->bunkatsu = 1;
+	o->nthreads = 0;
 }
 
 /* ---- dndpre ------------------------------------------------------------ */
@@ -76,43 +78,64 @@ static double hat2_round( double v )
 	return atof( buf );
 }
 
-double **refine_distance_matrix( const scoring *sc, int nseq, char **aln, int maxdist )
+double **refine_distance_matrix( const scoring *sc, int nseq, char **aln, int maxdist, int nthreads )
 {
-	return refine_distance_matrix_ex( sc, nseq, aln, maxdist, 0 );
+	return refine_distance_matrix_ex( sc, nseq, aln, maxdist, 0, nthreads );
 }
 
-double **refine_distance_matrix_ex( const scoring *sc, int nseq, char **aln, int maxdist, int naive )
+typedef struct {
+	const scoring *sc;
+	int nseq, maxdist, naive;
+	char **aln;
+	const double *selfscore;
+	double **mtx;
+} dndpre_ctx;
+
+static void dndpre_row( void *vctx, int tid, int i )
+{
+	dndpre_ctx *c = vctx;
+	double ssi = c->selfscore[i];
+	int j;
+	(void)tid;
+	fprintf( stderr, "%4d/%4d\r", i+1, c->nseq );
+	for( j=i+1; j<c->nseq; j++ )
+	{
+		double ssj = c->selfscore[j], bunbo = ssi < ssj ? ssi : ssj, mtxv;
+		if( bunbo == 0.0 )
+			mtxv = c->maxdist;
+		else
+			mtxv = c->maxdist * ( 1.0 - sp_pairscore( c->sc, c->aln[i], c->aln[j], c->naive ? 0 : c->sc->penalty ) / bunbo );
+		if( mtxv < 0.0 )
+		{
+			fprintf( stderr, "WARNING: negative distance, mtxv = %f\n", mtxv );
+			mtxv = 0.0;
+		}
+		if( mtxv > 9.0 )
+		{
+			fprintf( stderr, "WARNING: Distance %d-%d is strange, %f.\n", i, j, mtxv );
+			mtxv = 9.9;
+		}
+		c->mtx[i][j-i] = hat2_round( mtxv );
+	}
+}
+
+double **refine_distance_matrix_ex( const scoring *sc, int nseq, char **aln, int maxdist, int naive, int nthreads )
 {
 	double **mtx = halfmtx_alloc( nseq ), *selfscore = xcalloc( nseq, sizeof( double ) );
-	int i, j;
+	dndpre_ctx c;
+	int i;
 
 	for( i=0; i<nseq; i++ )
 		selfscore[i] = sp_pairscore( sc, aln[i], aln[i], sc->penalty );
 
-	for( i=0; i<nseq-1; i++ )
-	{
-		double ssi = selfscore[i];
-		fprintf( stderr, "%4d/%4d\r", i+1, nseq );
-		for( j=i+1; j<nseq; j++ )
-		{
-			double ssj = selfscore[j], bunbo = ssi < ssj ? ssi : ssj, mtxv;
-			if( bunbo == 0.0 )
-				mtxv = maxdist;
-			else
-				mtxv = maxdist * ( 1.0 - sp_pairscore( sc, aln[i], aln[j], naive ? 0 : sc->penalty ) / bunbo );
-			if( mtxv < 0.0 )
-			{
-				fprintf( stderr, "WARNING: negative distance, mtxv = %f\n", mtxv );
-				mtxv = 0.0;
-			}
-			if( mtxv > 9.0 )
-			{
-				fprintf( stderr, "WARNING: Distance %d-%d is strange, %f.\n", i, j, mtxv );
-				mtxv = 9.9;
-			}
-			mtx[i][j-i] = hat2_round( mtxv );
-		}
-	}
+	c.sc = sc;
+	c.nseq = nseq;
+	c.maxdist = maxdist;
+	c.naive = naive;
+	c.aln = aln;
+	c.selfscore = selfscore;
+	c.mtx = mtx;
+	par_for( par_nthreads( nthreads ), nseq-1, dndpre_row, &c );
 	free( selfscore );
 	return mtx;
 }
@@ -446,14 +469,15 @@ typedef struct {
 	int weight;            /* 4: branch weights, 0: unweighted */
 	int niter;
 	int alloclen;
-	dp_workspace *ws;
 	dp_fft_args fa;
 	/* constraints */
 	localhom **lh;
-	localhom ***shrink;
-	lh_impmtx imp;         /* partSalignmm.c's impmtx (persistent, as upstream) */
 	double *zeros;         /* kozo weights (unused, all 0) */
 	char (*skip)[2];       /* skipthisbranch, NULL if none */
+	/* trials run speculatively in parallel, see tree_dependent_iteration */
+	int nworkers;          /* worker threads besides the committing one */
+	int nslots;
+	struct trial_slot *slots;
 } refine_ctx;
 
 /* fastconjuction_noname */
@@ -472,154 +496,388 @@ static int gather( const int *memlist, char **seq, char **aseq, double *peff, co
 	return k;
 }
 
-/* Refine one segment: aseq (input, used as scratch) -> bseq. */
-static void tree_dependent_iteration( refine_ctx *c, int locnjob, char **aseq, char **bseq )
+/* One trial of TreeDependentIteration: split the alignment at branch
+ * (l, k), realign the two groups, score.  A trial reads the current
+ * alignment and writes only its own slot, so several trials can run at
+ * once on the same alignment. */
+typedef struct trial_slot {
+	/* scratch memory */
+	dp_workspace *ws;
+	lh_impmtx imp;         /* partSalignmm.c's impmtx (persistent, as upstream) */
+	localhom ***shrink;    /* rows allocated when first used */
+	char **aseq;           /* the realigned copy of the alignment */
+	double *effarr, *effarr1, *effarr2;
+	char **mseq1, **mseq2;
+	int *memlist1, *memlist2;
+	char *pair;
+	/* the trial and its result */
+	int state;             /* SLOT_FREE, SLOT_QUEUED, SLOT_RUNNING, SLOT_DONE */
+	long seq;              /* position in the sequence of trials */
+	int version;           /* version of the alignment it started from */
+	int l, k;
+	int identity;
+	double mscore, tscore;
+} trial_slot;
+
+enum { SLOT_FREE, SLOT_QUEUED, SLOT_RUNNING, SLOT_DONE };
+
+static void slot_init( trial_slot *t, int nseq, int alloclen, int constraint )
 {
-	const rtree *t = c->t;
-	int i, l, k, iterate, ii, lin, ldf, length, clus1, clus2, s1, s2, identity, converged, oscillating;
-	double tscore = 0.0, mscore, cut = 0.0, impmatch = 0.0;
-	double *effarr = xcalloc( locnjob, sizeof( double ) );
-	double *effarr1 = xcalloc( locnjob, sizeof( double ) );
-	double *effarr2 = xcalloc( locnjob, sizeof( double ) );
-	char **mseq1 = xcalloc( locnjob, sizeof( char * ) );
-	char **mseq2 = xcalloc( locnjob, sizeof( char * ) );
-	int *memlist1 = xcalloc( locnjob + 1, sizeof( int ) );
-	int *memlist2 = xcalloc( locnjob + 1, sizeof( int ) );
-	char *pair = xcalloc( locnjob, 1 );
+	int i;
+	memset( t, 0, sizeof *t );
+	t->ws = dp_workspace_new();
+	if( constraint ) t->shrink = xcalloc( nseq, sizeof( localhom ** ) );
+	t->aseq = xcalloc( nseq, sizeof( char * ) );
+	for( i=0; i<nseq; i++ ) t->aseq[i] = xcalloc( alloclen + 1, 1 );
+	t->effarr = xcalloc( nseq, sizeof( double ) );
+	t->effarr1 = xcalloc( nseq, sizeof( double ) );
+	t->effarr2 = xcalloc( nseq, sizeof( double ) );
+	t->mseq1 = xcalloc( nseq, sizeof( char * ) );
+	t->mseq2 = xcalloc( nseq, sizeof( char * ) );
+	t->memlist1 = xcalloc( nseq + 1, sizeof( int ) );
+	t->memlist2 = xcalloc( nseq + 1, sizeof( int ) );
+	t->pair = xcalloc( nseq, 1 );
+}
+
+static void slot_free( trial_slot *t, int nseq )
+{
+	int i;
+	dp_workspace_free( t->ws );
+	lh_imp_free( &t->imp );
+	if( t->shrink )
+	{
+		for( i=0; i<nseq; i++ ) free( t->shrink[i] );
+		free( t->shrink );
+	}
+	for( i=0; i<nseq; i++ ) free( t->aseq[i] );
+	free( t->aseq );
+	free( t->effarr ); free( t->effarr1 ); free( t->effarr2 );
+	free( t->mseq1 ); free( t->mseq2 );
+	free( t->memlist1 ); free( t->memlist2 );
+	free( t->pair );
+}
+
+/* one segment being refined */
+typedef struct {
+	refine_ctx *c;
+	int locnjob;
+	char **bseq;           /* the current alignment; changes only while no trial runs */
+	int version;           /* bumped when bseq changes: running trials are stale */
+	int quit;
+	par_sync *sy;
+} seg_run;
+
+static int stale( seg_run *r, const trial_slot *t )
+{
+	return __atomic_load_n( &r->version, __ATOMIC_RELAXED ) != t->version;
+}
+
+static void run_trial( seg_run *r, trial_slot *t )
+{
+	refine_ctx *c = r->c;
+	const rtree *tr = c->t;
+	int locnjob = r->locnjob, l = t->l, k = t->k;
+	char **aseq = t->aseq, **bseq = r->bseq;
+	int i, ii, length, clus1, clus2, s1, s2, intdum;
+	double impmatch = 0.0;
+	const int *rp;
+	dp_fft_args fa = c->fa;
+
+	if( stale( r, t ) ) return;
+	fa.cancel = &r->version;   /* Falign stops between segments once stale */
+	fa.cancel_ver = t->version;
+
+	/* OneClusterAndTheOther_fast */
+	memset( t->pair, 0, locnjob );
+	for( i=0, rp=tr->topol[l][k]; *rp>-1; rp++ ) { t->pair[*rp] = 1; t->memlist1[i++] = *rp; }
+	t->memlist1[i] = -1;
+	for( i=0, ii=0; i<locnjob; i++ ) if( !t->pair[i] ) t->memlist2[ii++] = i;
+	t->memlist2[ii] = -1;
+	s1 = t->memlist1[0];
+	s2 = t->memlist2[0];
+
+	if( c->weight == 0 )
+		for( i=0; i<locnjob; i++ ) t->effarr[i] = 1.0;
+	else
+		weight_from_branch( c->w, tr, t->effarr, l, k );
+
+	for( i=0; i<locnjob; i++ ) strcpy( aseq[i], bseq[i] );
+	length = (int)strlen( aseq[0] );
+
+	clus1 = gather( t->memlist1, aseq, t->mseq1, t->effarr1, t->effarr, c->o->minimumweight );
+	clus2 = gather( t->memlist2, aseq, t->mseq2, t->effarr2, t->effarr, c->o->minimumweight );
+
+	t->mscore = sp_intergroup_score( c->sc, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, length );
+	if( stale( r, t ) ) return;
+
+	if( c->lh )
+	{
+		double oimpmatch = 0.0;
+		for( i=0; i<clus1; i++ )
+			if( !t->shrink[i] ) t->shrink[i] = xcalloc( locnjob, sizeof( localhom * ) );
+		lh_shrink( t->memlist1, t->memlist2, c->lh, t->shrink );
+		lh_imp_reserve( &t->imp, length, length );
+		lh_fill_imp( t->imp.m, clus1, clus2, length, length, t->mseq1, t->mseq2, t->effarr1, t->effarr2,
+		             c->zeros, c->zeros, t->shrink, t->memlist1, t->memlist2, c->o->fastathreshold );
+		for( i=length-1; i>=0; i-- ) oimpmatch += t->imp.m[i][i];
+		t->mscore = oimpmatch + t->mscore;
+		dp_falign_localhom( t->ws, c->sc, &fa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2,
+		                    c->alloclen, t->imp.m, &impmatch );
+	}
+	else
+		dp_falign( t->ws, c->sc, &fa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, c->alloclen, &intdum );
+	if( stale( r, t ) ) return;
+
+	t->identity = !strcmp( aseq[s1], bseq[s1] );
+	t->identity *= !strcmp( aseq[s2], bseq[s2] );
+
+	if( !t->identity )
+	{
+		length = (int)strlen( t->mseq1[0] );
+		t->tscore = sp_intergroup_score( c->sc, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, length );
+		if( c->lh ) t->tscore = impmatch + t->tscore;
+	}
+}
+
+/* worker thread: run queued trials, lowest position first */
+static void trial_worker( seg_run *r )
+{
+	refine_ctx *c = r->c;
+	par_lock( r->sy );
+	for( ;; )
+	{
+		trial_slot *t = NULL;
+		int i;
+		if( r->quit ) break;
+		for( i=0; i<c->nslots; i++ )
+			if( c->slots[i].state == SLOT_QUEUED && ( !t || c->slots[i].seq < t->seq ) ) t = c->slots + i;
+		if( !t ) { par_wait( r->sy ); continue; }
+		t->state = SLOT_RUNNING;
+		par_unlock( r->sy );
+		run_trial( r, t );
+		par_lock( r->sy );
+		t->state = SLOT_DONE;
+		par_broadcast( r->sy );
+	}
+	par_unlock( r->sy );
+}
+
+/* Drop all queued and finished trials and wait for the running ones
+ * (stale after a version bump, so they stop early).  Lock held. */
+static void drain_trials( seg_run *r )
+{
+	refine_ctx *c = r->c;
+	int i, running;
+	for( ;; )
+	{
+		running = 0;
+		for( i=0; i<c->nslots; i++ )
+		{
+			if( c->slots[i].state == SLOT_RUNNING ) running = 1;
+			else c->slots[i].state = SLOT_FREE;
+		}
+		if( !running ) break;
+		par_wait( r->sy );
+	}
+}
+
+/* Trial g of the sequence: iteration *it, branch (*l, *k).  Even
+ * iterations go l = 0 .. locnjob-2, odd ones back; k = 0, 1, except only
+ * k = 1 at l = locnjob-2. */
+static void trial_at( long g, int locnjob, int *it, int *l, int *k )
+{
+	int nl = 2 * locnjob - 3;
+	long p = g % nl;
+	*it = (int)( g / nl );
+	if( *it % 2 == 0 )
+	{
+		*l = (int)( p / 2 );
+		*k = *l == locnjob-2 ? 1 : (int)( p % 2 );
+	}
+	else if( p == 0 )
+	{
+		*l = locnjob-2;
+		*k = 1;
+	}
+	else
+	{
+		*l = locnjob-3 - (int)( ( p - 1 ) / 2 );
+		*k = (int)( ( p - 1 ) % 2 );
+	}
+}
+
+/* Commits the trials in order, as the serial loop of TreeDependentIteration
+ * would, and keeps up to nslots trials queued or running ahead of it. */
+static void trial_committer( seg_run *r )
+{
+	refine_ctx *c = r->c;
+	int locnjob = r->locnjob;
+	char **bseq = r->bseq;
+	int nl = 2 * locnjob - 3;     /* branches per iteration: k = 0, 1, except only k = 1 at l = locnjob-2 */
+	long total = (long)c->niter * nl, gissue = 0, gcommit;
+	int i, j, l, k, iterate = -1, converged = 0, oscillating;
+	double tscore = 0.0, cut = 0.0;
 	double *history = xcalloc( (size_t)c->niter * locnjob * 2, sizeof( double ) );
 	const int cooling = 1;
-	int intdum;
 
 #define HISTORY( it, ll, kk ) history[ ( (size_t)(it) * locnjob + (ll) ) * 2 + (kk) ]
 
-	for( i=0; i<locnjob; i++ ) strcpy( bseq[i], aseq[i] );
-
-	converged = 0;
 	if( cooling ) cut *= 2.0;
-	for( iterate=0; iterate<c->niter; iterate++ )
+	par_lock( r->sy );
+	for( gcommit=0; gcommit<total; gcommit++ )
 	{
-		if( cooling ) cut *= 0.5;
+		trial_slot *t = NULL;
+		int it;
 
-		if( iterate % 2 == 0 ) { lin = 0; ldf = +1; }
-		else                   { lin = locnjob - 2; ldf = -1; }
-
-		for( l=lin; l < locnjob-1 && l >= 0; l+=ldf )
+		/* queue trials ahead */
+		for( ; gissue < total && gissue - gcommit < c->nslots; gissue++ )
 		{
-			for( k=0; k<2; k++ )
+			trial_slot *f = NULL;
+			trial_at( gissue, locnjob, &it, &l, &k );
+			if( c->skip && c->skip[l][k] ) continue;
+			for( i=0; i<c->nslots; i++ ) if( c->slots[i].state == SLOT_FREE ) { f = c->slots + i; break; }
+			if( !f ) break;
+			f->l = l;
+			f->k = k;
+			f->seq = gissue;
+			f->version = r->version;
+			f->state = SLOT_QUEUED;
+		}
+		par_broadcast( r->sy );
+
+		trial_at( gcommit, locnjob, &it, &l, &k );
+		if( it != iterate )
+		{
+			iterate = it;
+			if( cooling ) cut *= 0.5;
+		}
+		fprintf( stderr, "STEP %03d-%03d-%d ", iterate+1, l+1, k );
+		if( c->skip && c->skip[l][k] )
+		{
+			fprintf( stderr, " skip.      \r" );
+			continue;
+		}
+		for( i=0; i<c->nslots; i++ )
+			if( c->slots[i].state != SLOT_FREE && c->slots[i].seq == gcommit ) t = c->slots + i;
+		if( !t ) fatal( "refine: trial not queued" );
+		if( c->nworkers == 0 )
+		{
+			t->state = SLOT_RUNNING;
+			par_unlock( r->sy );
+			run_trial( r, t );
+			par_lock( r->sy );
+			t->state = SLOT_DONE;
+		}
+		while( t->state != SLOT_DONE ) par_wait( r->sy );
+
+		if( t->identity )
+		{
+			tscore = t->mscore;
+			fprintf( stderr, " identical.   " );
+			converged++;
+			t->state = SLOT_FREE;
+		}
+		else
+		{
+			double mscore = t->mscore;
+			tscore = t->tscore;
+			if( isnan( mscore ) ) fatal( "\n\nmscore became NaN" );
+			if( isnan( tscore ) ) fatal( "\n\ntscore became NaN" );
+			if( tscore > mscore - cut/100.0*mscore )
 			{
-				const int *r;
-				if( l == locnjob-2 ) k = 1;
-
-				fprintf( stderr, "STEP %03d-%03d-%d ", iterate+1, l+1, k );
-				if( c->skip && c->skip[l][k] )
+				/* the trials after this one started from the old alignment:
+				 * drop them, and wait for the running ones (they stop early) */
+				__atomic_store_n( &r->version, r->version + 1, __ATOMIC_RELAXED );
+				for( ;; )
 				{
-					fprintf( stderr, " skip.      \r" );
-					continue;
-				}
-
-				/* OneClusterAndTheOther_fast */
-				memset( pair, 0, locnjob );
-				for( i=0, r=t->topol[l][k]; *r>-1; r++ ) { pair[*r] = 1; memlist1[i++] = *r; }
-				memlist1[i] = -1;
-				for( i=0, ii=0; i<locnjob; i++ ) if( !pair[i] ) memlist2[ii++] = i;
-				memlist2[ii] = -1;
-				s1 = memlist1[0];
-				s2 = memlist2[0];
-
-				if( c->weight == 0 )
-					for( i=0; i<locnjob; i++ ) effarr[i] = 1.0;
-				else
-					weight_from_branch( c->w, t, effarr, l, k );
-
-				for( i=0; i<locnjob; i++ ) strcpy( aseq[i], bseq[i] );
-				length = (int)strlen( aseq[0] );
-
-				clus1 = gather( memlist1, aseq, mseq1, effarr1, effarr, c->o->minimumweight );
-				clus2 = gather( memlist2, aseq, mseq2, effarr2, effarr, c->o->minimumweight );
-
-				mscore = sp_intergroup_score( c->sc, mseq1, mseq2, effarr1, effarr2, clus1, clus2, length );
-
-				if( c->lh )
-				{
-					double oimpmatch = 0.0;
-					lh_shrink( memlist1, memlist2, c->lh, c->shrink );
-					lh_imp_reserve( &c->imp, length, length );
-					lh_fill_imp( c->imp.m, clus1, clus2, length, length, mseq1, mseq2, effarr1, effarr2,
-					             c->zeros, c->zeros, c->shrink, memlist1, memlist2, c->o->fastathreshold );
-					for( i=length-1; i>=0; i-- ) oimpmatch += c->imp.m[i][i];
-					mscore = oimpmatch + mscore;
-					dp_falign_localhom( c->ws, c->sc, &c->fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2,
-					                    c->alloclen, c->imp.m, &impmatch );
-				}
-				else
-					dp_falign( c->ws, c->sc, &c->fa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, c->alloclen, &intdum );
-
-				identity = !strcmp( aseq[s1], bseq[s1] );
-				identity *= !strcmp( aseq[s2], bseq[s2] );
-
-				length = (int)strlen( mseq1[0] );
-
-				if( identity )
-				{
-					tscore = mscore;
-					fprintf( stderr, " identical.   " );
-					converged++;
-				}
-				else
-				{
-					tscore = sp_intergroup_score( c->sc, mseq1, mseq2, effarr1, effarr2, clus1, clus2, length );
-					if( c->lh ) tscore = impmatch + tscore;
-					if( isnan( mscore ) ) fatal( "\n\nmscore became NaN" );
-					if( isnan( tscore ) ) fatal( "\n\ntscore became NaN" );
-					if( tscore > mscore - cut/100.0*mscore )
+					int running = 0;
+					for( i=0; i<c->nslots; i++ )
 					{
-						for( i=0; i<locnjob; i++ ) strcpy( bseq[i], aseq[i] );
-						fprintf( stderr, " accepted." );
-						converged = 0;
+						if( c->slots + i == t ) continue;
+						if( c->slots[i].state == SLOT_RUNNING ) running = 1;
+						else c->slots[i].state = SLOT_FREE;
 					}
-					else
-					{
-						fprintf( stderr, " rejected." );
-						tscore = mscore;
-						converged++;
-					}
+					if( !running ) break;
+					par_wait( r->sy );
 				}
-				fprintf( stderr, "\r" );
+				for( i=0; i<locnjob; i++ ) strcpy( bseq[i], t->aseq[i] );
+				for( i=0; i<c->nslots; i++ ) c->slots[i].state = SLOT_FREE;
+				gissue = gcommit + 1;
+				fprintf( stderr, " accepted." );
+				converged = 0;
+			}
+			else
+			{
+				fprintf( stderr, " rejected." );
+				tscore = mscore;
+				converged++;
+				t->state = SLOT_FREE;
+			}
+		}
+		fprintf( stderr, "\r" );
 
-				HISTORY( iterate, l, k ) = tscore;
+		HISTORY( iterate, l, k ) = tscore;
 
-				if( converged >= locnjob * 2 )
+		if( converged >= locnjob * 2 )
+		{
+			fprintf( stderr, "\nConverged.\n\n" );
+			break;
+		}
+		if( iterate >= 1 )
+		{
+			oscillating = 0;
+			for( j=iterate-2; j>=0; j-=2 )
+			{
+				if( tscore == HISTORY( j, l, k ) )
 				{
-					fprintf( stderr, "\nConverged.\n\n" );
-					goto end;
+					oscillating = 1;
+					break;
 				}
-				if( iterate >= 1 )
-				{
-					oscillating = 0;
-					for( ii=iterate-2; ii>=0; ii-=2 )
-					{
-						if( tscore == HISTORY( ii, l, k ) )
-						{
-							oscillating = 1;
-							break;
-						}
-					}
-					if( ( oscillating && !cooling ) || ( oscillating && cut < 0.001 && cooling ) )
-					{
-						fprintf( stderr, "\nOscillating.\n\n" );
-						goto end;
-					}
-				}
+			}
+			if( ( oscillating && !cooling ) || ( oscillating && cut < 0.001 && cooling ) )
+			{
+				fprintf( stderr, "\nOscillating.\n\n" );
+				break;
 			}
 		}
 	}
-end:
+	/* stop the workers; trials still running are stale */
+	__atomic_store_n( &r->version, r->version + 1, __ATOMIC_RELAXED );
+	r->quit = 1;
+	drain_trials( r );
+	par_broadcast( r->sy );
+	par_unlock( r->sy );
 #undef HISTORY
-	free( effarr ); free( effarr1 ); free( effarr2 );
-	free( mseq1 ); free( mseq2 );
-	free( memlist1 ); free( memlist2 );
-	free( pair );
 	free( history );
+}
+
+static void segment_thread( void *vctx, int tid )
+{
+	if( tid == 0 ) trial_committer( vctx );
+	else trial_worker( vctx );
+}
+
+/* Refine one segment: aseq (input) -> bseq.
+ *
+ * The trials (iterate, l, k) form a fixed sequence, and the alignment
+ * changes only when a trial is accepted.  Worker threads run the next
+ * trials on the current alignment while this thread commits them in
+ * order, exactly as the serial loop would; an accepted trial makes the
+ * ones after it stale (they are dropped and rerun).  The result is the
+ * same for every number of threads. */
+static void tree_dependent_iteration( refine_ctx *c, int locnjob, char **aseq, char **bseq )
+{
+	seg_run r;
+	int i;
+	for( i=0; i<locnjob; i++ ) strcpy( bseq[i], aseq[i] );
+	memset( &r, 0, sizeof r );
+	r.c = c;
+	r.locnjob = locnjob;
+	r.bseq = bseq;
+	r.sy = par_sync_new();
+	for( i=0; i<c->nslots; i++ ) c->slots[i].state = SLOT_FREE;
+	par_run( c->nworkers + 1, segment_thread, &r );
+	par_sync_free( r.sy );
 }
 
 /* ---- dvtditr ----------------------------------------------------------- */
@@ -744,8 +1002,6 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 		counteff_simple( nseq, &t, effarrforlocalhom );
 		lh_calc_importance( nseq, effarrforlocalhom, seq_g, c.lh, c.alloclen );
 		free( effarrforlocalhom );
-		c.shrink = xcalloc( nseq, sizeof( localhom ** ) );
-		for( i=0; i<nseq; i++ ) c.shrink[i] = xcalloc( nseq, sizeof( localhom * ) );
 		c.zeros = xcalloc( nseq, sizeof( double ) );
 	}
 
@@ -780,7 +1036,17 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 	anchors[nseg+1] = (int)strlen( seq_g[0] );
 	nseg += 2;
 
-	c.ws = dp_workspace_new();
+	/* trial slots: one per thread, within a memory budget */
+	{
+		int nthreads = par_nthreads( o->nthreads );
+		double slotmem = (double)nseq * ( c.alloclen + 1 ) + ( c.lh ? 8.0 * nlenmax * nlenmax : 0.0 );
+		c.nslots = nthreads;
+		if( c.nslots > 1 && c.nslots * slotmem > 2e9 ) c.nslots = (int)( 2e9 / slotmem );
+		if( c.nslots < 1 ) c.nslots = 1;
+		c.slots = xcalloc( c.nslots, sizeof( trial_slot ) );
+		for( i=0; i<c.nslots; i++ ) slot_init( c.slots + i, nseq, c.alloclen, c.lh != NULL );
+		c.nworkers = c.nslots > 1 ? c.nslots : 0;
+	}
 	{
 		int pos = 0;
 		for( iseg=0; iseg<nseg-1; iseg++ )
@@ -798,14 +1064,9 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 		}
 	}
 	fprintf( stderr, "done\n" );
-	dp_workspace_free( c.ws );
-	if( c.lh )
-	{
-		for( i=0; i<nseq; i++ ) free( c.shrink[i] );
-		free( c.shrink );
-		free( c.zeros );
-		lh_imp_free( &c.imp );
-	}
+	for( i=0; i<c.nslots; i++ ) slot_free( c.slots + i, nseq );
+	free( c.slots );
+	free( c.zeros );
 
 	free( c.skip );
 	if( c.w ) wtree_free( &w, nseq );

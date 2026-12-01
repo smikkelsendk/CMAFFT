@@ -23,6 +23,8 @@ typedef struct {
 	int nadd;               /* -K: the last nadd sequences were added (--add);
 	                           branches that would split the others are skipped */
 	int bunkatsu;           /* 0 (-B): no conserved-block segments */
+	int nthreads;           /* trials run speculatively in parallel (parallel.h);
+	                           output does not depend on it */
 } refine_opts;
 
 void refine_opts_default( refine_opts *o );
@@ -30,11 +32,12 @@ void refine_opts_default( refine_opts *o );
 /* dndpre: distances between the aligned sequences,
  *   maxdist * ( 1 - score(i,j) / min( score(i,i), score(j,j) ) ),
  * rounded to three decimals as upstream's hat2 file does.  Returns an
- * upper-triangular matrix (halfmtx.h). */
-double **refine_distance_matrix( const scoring *sc, int nseq, char **aln, int maxdist );
+ * upper-triangular matrix (halfmtx.h).  Rows are computed by nthreads
+ * threads (parallel.h). */
+double **refine_distance_matrix( const scoring *sc, int nseq, char **aln, int maxdist, int nthreads );
 
 /* The same with dndpre -Z (naive): pair scores without gap penalties. */
-double **refine_distance_matrix_ex( const scoring *sc, int nseq, char **aln, int maxdist, int naive );
+double **refine_distance_matrix_ex( const scoring *sc, int nseq, char **aln, int maxdist, int naive, int nthreads );
 
 /* dvtditr: refine the alignment aln (nseq rows of equal length) along a
  * guide tree built from dist (consumed).  With o->constraint, lh holds the

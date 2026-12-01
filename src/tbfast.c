@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "tbfast.h"
+#include "parallel.h"
 #include "tree.h"
 #include "halfmtx.h"
 #include "dpalign.h"
@@ -34,6 +35,7 @@ void tbfast_opts_default( tbfast_opts *o )
 	o->fastathreshold = 2.7;
 	o->legacygapcost = 0;
 	o->outputhat23 = 0;
+	o->nthreads = 0;
 }
 
 /* fastconjuction_noname */
@@ -54,99 +56,188 @@ static int gather( const int *members, char **aseq, char **mseq, double *peff, c
 	return k;
 }
 
+/* scratch memory of one thread of merge_along_tree */
+typedef struct {
+	dp_workspace *ws;
+	double *effarr1, *effarr2;
+	char **mseq1, **mseq2;
+	localhom ***shrink;      /* rows allocated when first used */
+	lh_impmtx imp;           /* Salignmm.c's impmtx */
+} tb_thread;
+
+typedef struct {
+	const tbfast_opts *o;
+	const scoring *sc;
+	int nseq, parallel;
+	char **aseq;
+	int *alloclen, *rowcap;
+	const guide_step *steps;
+	const double *eff;
+	double *zeros;
+	localhom **lh;
+	int **members;
+	double ***cpmxhist;
+	tb_thread *th;
+} tb_ctx;
+
+static int tb_step( void *vctx, int tid, int l )
+{
+	tb_ctx *c = vctx;
+	const tbfast_opts *o = c->o;
+	const scoring *sc = c->sc;
+	tb_thread *t = c->th + tid;
+	char **aseq = c->aseq;
+	double (*dyn)[26] = (double (*)[26])sc->n_dis_consweight_multi;
+	const guide_step *st = c->steps + l;
+	int m1 = st->member[0], m2 = st->member[1];
+	int leaf0[2] = { m1, -1 }, leaf1[2] = { m2, -1 };
+	const int *mem0 = st->child[0] == -1 ? leaf0 : c->members[st->child[0]];
+	const int *mem1 = st->child[1] == -1 ? leaf1 : c->members[st->child[1]];
+	int len1 = (int)strlen( aseq[m1] ), len2 = (int)strlen( aseq[m2] );
+	int clus1, clus2, alloclen, i;
+	double orieff1, orieff2, dumdb = 0.0;
+	dp_profile_args pa;
+
+	if( c->parallel )
+	{
+		const int *mem[2];
+		int side, k;
+		/* only buffer sizes depend on alloclen */
+		alloclen = *c->alloclen < len1 + len2 ? len1 + len2 + 1000 : *c->alloclen;
+		mem[0] = mem0; mem[1] = mem1;
+		for( side=0; side<2; side++ )
+			for( k=0; mem[side][k]>-1; k++ )
+			{
+				int m = mem[side][k];
+				if( c->rowcap[m] < alloclen + 10 )
+				{
+					aseq[m] = realloc( aseq[m], alloclen + 10 );
+					if( !aseq[m] ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
+					c->rowcap[m] = alloclen + 10;
+				}
+			}
+	}
+	else
+	{
+		if( *c->alloclen < len1 + len2 )
+		{
+			fprintf( stderr, "\nReallocating.." );
+			*c->alloclen = ( len1 + len2 ) + 1000;
+			for( i=0; i<c->nseq; i++ )
+			{
+				aseq[i] = realloc( aseq[i], *c->alloclen + 10 );
+				if( !aseq[i] ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
+			}
+			fprintf( stderr, "done. *alloclen = %d\n", *c->alloclen );
+		}
+		alloclen = *c->alloclen;
+	}
+
+	clus1 = gather( mem0, aseq, t->mseq1, t->effarr1, c->eff, o->minimumweight, &orieff1 );
+	clus2 = gather( mem1, aseq, t->mseq2, t->effarr2, c->eff, o->minimumweight, &orieff2 );
+
+	if( l < 1000 || l % 100 == 0 ) fprintf( stderr, "\rSTEP % 5d /%d ", l+1, c->nseq-1 );
+
+	dp_profile_args_default( &pa, sc, dyn );
+	pa.headgp = pa.tailgp = o->outgap;
+	pa.firstmem = mem0[0];
+	pa.calledbyfulltreebase = 1;
+	pa.cpmxchild0 = st->child[0] == -1 ? NULL : c->cpmxhist + st->child[0];
+	pa.cpmxchild1 = st->child[1] == -1 ? NULL : c->cpmxhist + st->child[1];
+	pa.cpmxresult = c->cpmxhist + l;
+	pa.orieff1 = orieff1;
+	pa.orieff2 = orieff2;
+	pa.legacygapcost = o->legacygapcost;
+
+	if( c->lh )
+	{
+		int lgth1 = (int)strlen( t->mseq1[0] ), lgth2 = (int)strlen( t->mseq2[0] );
+		for( i=0; i<clus1; i++ )
+			if( !t->shrink[i] ) t->shrink[i] = xcalloc( c->nseq, sizeof( localhom * ) );
+		lh_shrink( mem0, mem1, c->lh, t->shrink );
+		lh_imp_reserve( &t->imp, lgth1, lgth2 );
+		lh_fill_imp( t->imp.m, clus1, clus2, lgth1, lgth2, t->mseq1, t->mseq2, t->effarr1, t->effarr2, c->zeros, c->zeros,
+		             t->shrink, mem0, mem1, o->fastathreshold );
+		pa.imp = t->imp.m;
+		pa.impmatch = &dumdb;
+	}
+	dp_align_profile( t->ws, sc, &pa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2, alloclen );
+	return 0;
+}
+
 /* treebase() with constraint == 2, alg 'A' */
 static void merge_along_tree( const tbfast_opts *o, const scoring *sc, int nseq, char **aseq, int *alloclen,
                               const guide_step *steps, const double *eff, localhom **lh )
 {
-	dp_workspace *ws = dp_workspace_new();
-	double (*dyn)[26] = (double (*)[26])sc->n_dis_consweight_multi;
-	double *effarr1 = xcalloc( nseq, sizeof( double ) );
-	double *effarr2 = xcalloc( nseq, sizeof( double ) );
-	double *zeros = xcalloc( nseq, sizeof( double ) );
-	char **mseq1 = xcalloc( nseq, sizeof( char * ) );
-	char **mseq2 = xcalloc( nseq, sizeof( char * ) );
-	double ***cpmxhist = xcalloc( nseq, sizeof( double ** ) );
-	localhom ***shrink = NULL;
-	int **members = guide_tree_members( nseq, steps );
-	lh_impmtx imp = { NULL, 0 };   /* Salignmm.c's impmtx */
-	int l, i;
+	tb_ctx c;
+	int nthreads = par_nthreads( o->nthreads ), nsteps = nseq - 1, l, i, t;
+	int *child0, *child1;
 
-	if( lh )
+	if( nthreads > nseq / 2 ) nthreads = nseq / 2 > 1 ? nseq / 2 : 1;
+
+	memset( &c, 0, sizeof c );
+	c.o = o;
+	c.sc = sc;
+	c.nseq = nseq;
+	c.aseq = aseq;
+	c.alloclen = alloclen;
+	c.steps = steps;
+	c.eff = eff;
+	c.lh = lh;
+	c.zeros = xcalloc( nseq, sizeof( double ) );
+	c.cpmxhist = xcalloc( nseq, sizeof( double ** ) );
+	c.members = guide_tree_members( nseq, steps );
+	c.parallel = nthreads > 1;
+	c.th = xcalloc( nthreads, sizeof( tb_thread ) );
+	for( t=0; t<nthreads; t++ )
 	{
-		shrink = xcalloc( nseq, sizeof( localhom ** ) );
-		for( i=0; i<nseq; i++ ) shrink[i] = xcalloc( nseq, sizeof( localhom * ) );
-		lh_calc_importance( nseq, eff, aseq, lh, *alloclen );
+		c.th[t].ws = dp_workspace_new();
+		c.th[t].effarr1 = xcalloc( nseq, sizeof( double ) );
+		c.th[t].effarr2 = xcalloc( nseq, sizeof( double ) );
+		c.th[t].mseq1 = xcalloc( nseq, sizeof( char * ) );
+		c.th[t].mseq2 = xcalloc( nseq, sizeof( char * ) );
+		if( lh ) c.th[t].shrink = xcalloc( nseq, sizeof( localhom ** ) );
+	}
+	if( c.parallel )
+	{
+		c.rowcap = xcalloc( nseq, sizeof( int ) );
+		for( i=0; i<nseq; i++ ) c.rowcap[i] = *alloclen + 10;
 	}
 
-	for( l=0; l<nseq-1; l++ )
+	if( lh ) lh_calc_importance( nseq, eff, aseq, lh, *alloclen );
+
+	child0 = xcalloc( nsteps, sizeof( int ) );
+	child1 = xcalloc( nsteps, sizeof( int ) );
+	for( l=0; l<nsteps; l++ )
 	{
-		const guide_step *st = steps + l;
-		int m1 = st->member[0], m2 = st->member[1];
-		int leaf0[2] = { m1, -1 }, leaf1[2] = { m2, -1 };
-		const int *mem0 = st->child[0] == -1 ? leaf0 : members[st->child[0]];
-		const int *mem1 = st->child[1] == -1 ? leaf1 : members[st->child[1]];
-		int len1 = (int)strlen( aseq[m1] ), len2 = (int)strlen( aseq[m2] );
-		int clus1, clus2;
-		double orieff1, orieff2, dumdb = 0.0;
-		dp_profile_args pa;
-
-		if( *alloclen < len1 + len2 )
-		{
-			fprintf( stderr, "\nReallocating.." );
-			*alloclen = ( len1 + len2 ) + 1000;
-			for( i=0; i<nseq; i++ )
-			{
-				aseq[i] = realloc( aseq[i], *alloclen + 10 );
-				if( !aseq[i] ) { fprintf( stderr, "cmafft: out of memory\n" ); exit( 1 ); }
-			}
-			fprintf( stderr, "done. *alloclen = %d\n", *alloclen );
-		}
-
-		clus1 = gather( mem0, aseq, mseq1, effarr1, eff, o->minimumweight, &orieff1 );
-		clus2 = gather( mem1, aseq, mseq2, effarr2, eff, o->minimumweight, &orieff2 );
-
-		if( l < 1000 || l % 100 == 0 ) fprintf( stderr, "\rSTEP % 5d /%d ", l+1, nseq-1 );
-
-		dp_profile_args_default( &pa, sc, dyn );
-		pa.headgp = pa.tailgp = o->outgap;
-		pa.firstmem = mem0[0];
-		pa.calledbyfulltreebase = 1;
-		pa.cpmxchild0 = st->child[0] == -1 ? NULL : cpmxhist + st->child[0];
-		pa.cpmxchild1 = st->child[1] == -1 ? NULL : cpmxhist + st->child[1];
-		pa.cpmxresult = cpmxhist + l;
-		pa.orieff1 = orieff1;
-		pa.orieff2 = orieff2;
-		pa.legacygapcost = o->legacygapcost;
-
-		if( lh )
-		{
-			int lgth1 = (int)strlen( mseq1[0] ), lgth2 = (int)strlen( mseq2[0] );
-			lh_shrink( mem0, mem1, lh, shrink );
-			lh_imp_reserve( &imp, lgth1, lgth2 );
-			lh_fill_imp( imp.m, clus1, clus2, lgth1, lgth2, mseq1, mseq2, effarr1, effarr2, zeros, zeros,
-			             shrink, mem0, mem1, o->fastathreshold );
-			pa.imp = imp.m;
-			pa.impmatch = &dumdb;
-		}
-		dp_align_profile( ws, sc, &pa, mseq1, mseq2, effarr1, effarr2, clus1, clus2, *alloclen );
+		child0[l] = steps[l].child[0];
+		child1[l] = steps[l].child[1];
 	}
+	par_tree( nthreads, nsteps, child0, child1, tb_step, &c );
+	free( child0 );
+	free( child1 );
 	fprintf( stderr, "\ndone.\n" );
 
-	dp_workspace_free( ws );
-	for( l=0; l<nseq-1; l++ ) dp_profile_cache_free( cpmxhist[l] );
-	free( cpmxhist );
-	guide_tree_members_free( nseq, members );
-	if( shrink )
+	for( t=0; t<nthreads; t++ )
 	{
-		for( i=0; i<nseq; i++ ) free( shrink[i] );
-		free( shrink );
+		dp_workspace_free( c.th[t].ws );
+		free( c.th[t].effarr1 );
+		free( c.th[t].effarr2 );
+		free( c.th[t].mseq1 );
+		free( c.th[t].mseq2 );
+		if( c.th[t].shrink )
+		{
+			for( i=0; i<nseq; i++ ) free( c.th[t].shrink[i] );
+			free( c.th[t].shrink );
+		}
+		lh_imp_free( &c.th[t].imp );
 	}
-	lh_imp_free( &imp );
-	free( effarr1 );
-	free( effarr2 );
-	free( zeros );
-	free( mseq1 );
-	free( mseq2 );
+	free( c.th );
+	free( c.rowcap );
+	for( l=0; l<nsteps; l++ ) dp_profile_cache_free( c.cpmxhist[l] );
+	free( c.cpmxhist );
+	guide_tree_members_free( nseq, c.members );
+	free( c.zeros );
 }
 
 static int check_alphabet( const scoring *sc, int nseq, char **seq )

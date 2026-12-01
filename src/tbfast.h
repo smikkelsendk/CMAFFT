@@ -21,6 +21,7 @@ typedef struct {
 	double fastathreshold;  /* -l (constraint weight); constraints off below 0.0001 */
 	int legacygapcost;      /* -L */
 	int outputhat23;        /* -+ N: N > 0 if dvtditr follows (keep its inputs) */
+	int nthreads;           /* -C: threads for the tree (parallel.h); output does not depend on it */
 } tbfast_opts;
 
 void tbfast_opts_default( tbfast_opts *o );
