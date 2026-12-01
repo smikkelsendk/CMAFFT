@@ -217,9 +217,14 @@ pushed.
   options), or every hit is a false DIFF.
 - Memory bugs show up as rare, input-dependent failures (a use-after-free
   in `anysymbol_restore` survived since M4: 6 of 18000 fuzz cases).
-  libasan is not installed; use valgrind through the fuzz:
-  `CMAFFT=wrapper.sh` where the wrapper runs `valgrind -q
-  --error-exitcode=99 build/cmafft "$@"`, with `--max-size 4000`.
+  Check with sanitizers through the fuzz: build
+  `gcc -std=gnu99 -ffp-contract=off -O1 -g -fsanitize=address,undefined
+  -fno-omit-frame-pointer -o cmafft_asan src/*.c -lm -lpthread` and run
+  `CMAFFT=wrapper.sh` where the wrapper sets
+  `ASAN_OPTIONS=detect_leaks=0:exitcode=99` and
+  `UBSAN_OPTIONS=halt_on_error=1:exitcode=98` (a report becomes a DIFF).
+  2026-12-01: corpus + ~3600 fuzz cases (all sets, also `--thread 4`)
+  clean.  valgrind works the same way (`--error-exitcode=99`).
 - Upstream itself has heap overflows (`restorecommongaps`: buffers of
   `alloclen`, one short); give the port enough room, keep the contents.
 - Side files (`.tree`, `.map`) are compared by `run_tests.sh` (collected
