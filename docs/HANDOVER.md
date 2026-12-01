@@ -200,10 +200,9 @@ None (M3-M5 committed as d8c834f, M6 threads as the commit after it).
 
 ## Next
 
-Agreed with the user (2026-12-01): continue implementing, using the
-two-level testing (`make quick` per feature, `make gate` + 2000-case fuzz
-once at the end of a set).  Suggested set, in order (the user may pick
-another):
+**M8 (decided with the user, 2026-12-01): the missing options, in this
+order**, as one set: `make quick` per feature and a local commit, one
+`make gate` + 2000-case fuzz at the end.
 
 1. `--auto` on >= 20000 sequences (upstream switches strategy there; the
    big HomFam families need it).
@@ -212,7 +211,7 @@ another):
 4. `--add` with L/G/E-INS (tbfast `nadd`), `--addfragments` with
    `--localpair`/`--6merpair` (addsingle without `-d`), `--mapout`.
 
-Then performance against the M7 baseline: A__align's DP loop
+**M9, after M8:** performance against the M7 baseline: A__align's DP loop
 (`dp_align_profile`, ~45% of FFT-NS-i) and `match_calc` (~40%) dominate
 refinement; the DP loop is latency-bound on the horizontal chain (a
 two-pass split was slower).  Refinement speedup from threads is limited by

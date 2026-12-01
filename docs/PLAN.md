@@ -120,7 +120,9 @@ bisected over small commits), so testing has two levels:
 | M4 | `--auto`, `--add*`, `--adjustdirection*`, `--preservecase`/`--anysymbol` | ✅ +13 (64 cases) |
 | M5 | `parttree` | ✅ +2 (66 cases, the whole corpus) |
 | M6 | threads, then performance work (memory layout, SIMD in DP inner loops, fewer copies) | ✅ threads (output independent of the thread count) + first kernel work; see M6 result |
-| M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline, then continued performance work against it | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
+| M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
+| M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | a regression case per option; `make quick` per feature, one `make gate` + 2000-case fuzz at the end |
+| M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | identical on all real inputs |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
