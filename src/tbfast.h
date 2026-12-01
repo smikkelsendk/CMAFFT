@@ -12,6 +12,7 @@
 #include "pairwise.h"
 #include "localhom.h"
 #include "add.h"
+#include "merge.h"
 
 typedef struct {
 	pairwise_opts pair;     /* the pairwise stage (between the '_' markers) */
@@ -30,6 +31,7 @@ typedef struct {
 	                           existing alignment of the others (serial merge) */
 	int keeplength;         /* -Y (--keeplength): drop the columns only the added
 	                           sequences have */
+	const merge_table *merge; /* -H (--merge): sub-MSAs kept intact, or NULL */
 } tbfast_opts;
 
 void tbfast_opts_default( tbfast_opts *o );

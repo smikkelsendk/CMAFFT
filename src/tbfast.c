@@ -41,6 +41,7 @@ void tbfast_opts_default( tbfast_opts *o )
 	o->newick = NULL;
 	o->nadd = 0;
 	o->keeplength = 0;
+	o->merge = NULL;
 }
 
 /* fastconjuction_noname */
@@ -404,7 +405,21 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	eff = xcalloc( nseq, sizeof( double ) );
 
 	fprintf( stderr, "Constructing a UPGMA tree ... " );
-	guide_tree_cluster( nseq, dist, o->sueff, steps );
+	if( o->merge )
+	{
+		if( guide_tree_cluster_constrained( nseq, dist, o->sueff, o->merge->n, o->merge->groups, steps ) )
+		{
+			halfmtx_free( dist, nseq );
+			free( originalgaps );
+			lh_table_free( lh, nseq );
+			free( steps );
+			free( order );
+			free( eff );
+			return -1;
+		}
+	}
+	else
+		guide_tree_cluster( nseq, dist, o->sueff, steps );
 	fprintf( stderr, "\ndone.\n\n" );
 	halfmtx_free( dist, nseq );
 	if( o->newick )
@@ -431,6 +446,20 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 		for( i=norg; i<nseq; i++ ) eff[i] /= (double)100;
 	}
 
+	if( o->merge )
+	{
+		mergeoralign = xcalloc( nseq, 1 );
+		if( merge_plan( o->merge, nseq, seq, steps, mergeoralign ) )
+		{
+			free( mergeoralign );
+			lh_table_free( lh, nseq );
+			free( steps );
+			free( order );
+			free( eff );
+			return -1;
+		}
+	}
+
 	alloclen = maxlen*2+1;
 	bseq = xcalloc( nseq, sizeof( char * ) );
 	for( i=0; i<nseq; i++ )
@@ -438,11 +467,13 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 		const char *p;
 		char *q;
 		bseq[i] = xcalloc( alloclen + 10, 1 );
-		if( nadd && i < norg ) continue;
+		if( ( nadd && i < norg ) || o->merge ) continue;
 		for( p=seq[i], q=bseq[i]; *p; p++ ) if( *p != '-' ) *q++ = *p;
 		*q = 0;
 	}
-	if( nadd )
+	if( o->merge )
+		merge_rows( o->merge, nseq, seq, bseq, 1 );
+	else if( nadd )
 	{
 		int **members = guide_tree_members( nseq, steps );
 		mergeoralign = xcalloc( nseq, 1 );

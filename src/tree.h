@@ -18,6 +18,17 @@ typedef struct {
  * (sueff 0 = single linkage, 1 = average of the two).  steps has n-1 entries. */
 void guide_tree_cluster( int n, double **dist, double sueff, guide_step *steps );
 
+/* guide_tree_cluster() with groups that must stay monophyletic (--merge;
+ * fixed_supg_double_realloc_nobk_halfmtx_treeout_constrained and its
+ * full-matrix twin in MAFFT).  Distances between a group member and a
+ * non-member below the group's largest internal distance are raised to it;
+ * a join that would split a group is refused and the next closest pair
+ * tried.  groups: ngroup disjoint, -1 terminated lists.  Branch lengths
+ * are clamped at 0.  Returns -1 (with MAFFT's message) if no join is
+ * possible. */
+int guide_tree_cluster_constrained( int n, double **dist, double sueff, int ngroup, int *const *groups,
+                                    guide_step *steps );
+
 /* Guide tree from nearest earlier neighbours (compacttreegivendist +
  * reformattree with YOUNGER0TREE in MAFFT): leaf i (i >= 2) joins the
  * subtree around nearest[i] at height mindist[i]/2.  O(n) memory. */

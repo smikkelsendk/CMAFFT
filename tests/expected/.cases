@@ -1,4 +1,7 @@
-add_mapout_p	--add $D/add_new.fa --mapout $D/add_base.aln
-add_linsi_mapout_p	--add $D/add_new.fa --localpair --mapout $D/add_base.aln
-addfrag_mapout_p	--addfragments $D/add_frags.fa --mapout $D/add_base.aln
-addfrag_6mer_mapout_p	--addfragments $D/add_frags.fa --6merpair --mapout $D/add_base.aln
+merge_p	--merge $D/merge_p.tab $D/merge_p.fa
+merge_fftnsi_p	--merge $D/merge_p.tab --maxiterate 1000 $D/merge_p.fa
+merge_linsi_p	--merge $D/merge_p.tab --localpair --maxiterate 1000 $D/merge_p.fa
+merge_ginsi_preserve_p	--merge $D/merge_p_preserve.tab --globalpair --maxiterate 1000 $D/merge_p.fa
+merge_preserve_p	--merge $D/merge_p_preserve.tab --clustalout $D/merge_p.fa
+merge_auto_d	--merge $D/merge_d.tab --auto $D/merge_d.fa
+merge_retree1_d	--merge $D/merge_d.tab --retree 1 --reorder $D/merge_d.fa

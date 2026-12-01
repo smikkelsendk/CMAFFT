@@ -16,6 +16,7 @@
 #include "seqio.h"
 #include "scoring.h"
 #include "progressive.h"
+#include "merge.h"
 #include "refine.h"
 #include "tbfast.h"
 #include "halfmtx.h"
@@ -144,6 +145,8 @@ typedef struct {
 	int adjustdirection;   /* 1: --adjustdirection, 2: ...accurately */
 	int nadd;
 	const char *addfile;    /* --add* */
+	const char *mergetable; /* --merge FILE (-H 0 for disttbfast, tbfast, dvtditr, setdirection) */
+	merge_table merge;      /* the table, read once the input is known */
 	int fragment;           /* 0 --add, 1 --addfragments, -1 --addfull, -2 --addlong */
 	int keeplength;         /* --keeplength (add2ndhalfarg -Y) */
 	int mapout;             /* --mapout / --mapoutfile (-Z -Y): write the deletion map */
@@ -446,6 +449,13 @@ static void parse_options( options *o, int argc, char **argv )
 		else if( !strcmp( a, "--addfragments" ) ) { o->addfile = NEXTARG; o->fragment = 1; }
 		else if( !strcmp( a, "--addfull" ) ) { o->addfile = NEXTARG; o->fragment = -1; }
 		else if( !strcmp( a, "--addlong" ) ) { o->addfile = NEXTARG; o->fragment = -2; }
+		else if( !strcmp( a, "--merge" ) )
+		{
+			FILE *fp;
+			o->mergetable = NEXTARG;
+			if( !( fp = fopen( o->mergetable, "r" ) ) ) die( "Cannot open %s", o->mergetable );
+			fclose( fp );
+		}
 		else if( !strcmp( a, "--keeplength" ) ) o->keeplength = 1;
 		else if( !strcmp( a, "--mapout" ) ) o->mapout = o->keeplength = 1;
 		else if( !strcmp( a, "--mapoutfile" ) ) { o->mapoutfile = NEXTARG; o->mapout = o->keeplength = 1; }
@@ -521,7 +531,7 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 			o->distance = "ktuples";
 			o->iterate = 0;
 			o->cycle = n < 100000 ? 2 : 1;
-			if( o->fragment == 0 ) o->memsavetree = 1;   /* and no --merge */
+			if( o->fragment == 0 && !o->mergetable ) o->memsavetree = 1;
 		}
 		else unsupported( "--auto with >= 200000 sequences (parttree)" );
 
@@ -559,6 +569,7 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 
 	if( !o->auto_ && !strcmp( o->distance, "parttree" ) )   /* --auto never picks it here */
 	{
+		if( o->mergetable ) die( "The combination of (dp)parttree and merge is Impossible.  " );
 		if( o->addfile ) die( "The combination of (dp)parttree and add(fragments) is Impossible.  " );
 		if( o->iterate > 1 ) die( "Impossible" );
 		/* --maxiterate 1: the script runs dvtditr on splittbfast's output
@@ -628,6 +639,9 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 			     "Use --add newsequences --memsavetree\n"
 			     "Or, --addfragments (long, full) newsequences, without --memsavetree\n" );
 		if( o->nadd > 0 ) unsupported( "--add with --large/--memsavetree" );
+		if( o->mergetable )
+			die( "--merge is not yet supported for --large or --memsavetree\n"
+			     "Use --merge without --memsavetree\n" );
 	}
 }
 
@@ -960,6 +974,7 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 		ro.treenames = o->treenames;
 		ro.newick = o->newick;
 	}
+	if( o->mergetable ) ro.merge = &o->merge;
 	refine_alignment( &ro, &sc, nseq, *aln, dist, ro.constraint ? hat3 : NULL, &refined, order );
 	av_free( &av );
 
@@ -1126,6 +1141,7 @@ static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, ch
 	so.aamtx = o->aamtx;
 	if( scoring_init( &sc, &so, nseq, seq ) ) exit( 1 );
 	*seqtype = tseqtype;
+	if( o->mergetable ) to.merge = &o->merge;
 	rc = tbfast_align( &to, &scpair, &sc, nseq, seq, aln, order, hat2, hat3, deletelist );
 	return rc;
 }
@@ -1528,6 +1544,12 @@ int main( int argc, char **argv )
 	check_format( input, inlen );
 	nseq = count_titles( input, inlen );
 	settle_options( &o, input, inlen, nseq );
+	if( o.mergetable )
+	{
+		/* mergearg="-H $seedoffset"; "Impossible" with --add* */
+		if( o.nadd > 0 ) die( "Impossible" );
+		if( merge_table_read( o.mergetable, nseq, &o.merge ) ) exit( 1 );
+	}
 
 	memset( &orig, 0, sizeof orig );
 	if( o.anysymbol )
@@ -1547,6 +1569,18 @@ int main( int argc, char **argv )
 		seqset s;
 		char *dir = direction_list( input, inlen, o.nadd, o.adjustdirection == 2, o.numthreads );
 		if( !dir ) exit( 1 );
+		if( o.mergetable )
+		{
+			/* setdirection -H: the sequences of a sub-MSA must share a direction */
+			int g, k;
+			for( g=0; g<o.merge.n; g++ )
+				for( k=0; o.merge.groups[g][k]>-1; k++ )
+					if( dir[o.merge.groups[g][k]] != dir[o.merge.groups[g][0]] )
+						die( "\nDirection of nucleotide sequences seems to be inconsistent.\n"
+						     "Sequences %d and %d are in sub alignment no.%d in your setting of --merge,\n"
+						     "but their directions seem to be different.\n",
+						     o.merge.groups[g][0]+1, o.merge.groups[g][k]+1, g+1 );
+		}
 		memset( &s, 0, sizeof s );
 		if( seqset_parse_casepreserve( &s, input, inlen ) ) exit( 1 );
 		direction_apply( &s, dir, 1 );
@@ -1682,6 +1716,7 @@ int main( int argc, char **argv )
 
 		stage_args_to_opts( &av, &so, &po, &seqtype );
 		po.compact = o.memsavetree;   /* -U with _guidetree "very compact" */
+		if( o.mergetable ) po.merge = &o.merge;
 		po.noalign = o.noalign;        /* -T */
 			memset( &in, 0, sizeof in );
 		if( seqset_parse_input( &in, input, inlen, &seqtype ) ) exit( 1 );
@@ -1696,7 +1731,18 @@ int main( int argc, char **argv )
 		if( scoring_init( &sc, &so, in.n, in.seq ) ) exit( 1 );
 
 		rc = progressive_align( &po, &sc, in.n, in.seq, &alnseq, &order, ( o.anysymbol || o.mapout ) ? &deletelist : NULL );
-		if( rc != 0 ) exit( 1 );
+		if( rc == 1 )
+		{
+			/* --merge with an unaligned sub-MSA: disttbfast writes nothing
+			 * and exits 0; dvtditr then fails, f2cl formats no sequences */
+			if( o.iterate > 0 ) exit( 1 );
+			for( int i=0; i<in.n; i++ ) { free( in.seq[i] ); free( in.name[i] ); }
+			in.n = 0;
+			alnseq = NULL;
+			order = NULL;
+			o.outorder_aligned = 0;   /* f2cl -r on no sequences succeeds */
+		}
+		else if( rc != 0 ) exit( 1 );
 		if( o.mapout && deletelist && alnseq )
 			deletemap = deletemap_text( in.n, o.nadd, in.name, in.seq, alnseq, deletelist );
 

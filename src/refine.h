@@ -10,6 +10,7 @@
 
 #include "scoring.h"
 #include "localhom.h"
+#include "merge.h"
 
 typedef struct {
 	int niter;              /* -I: maximum number of iterations */
@@ -27,6 +28,8 @@ typedef struct {
 	                           output does not depend on it */
 	char *const *treenames; /* titles; with newick != NULL, *newick receives */
 	char **newick;          /* dvtditr's guide tree (it always writes infile.tree) */
+	const merge_table *merge; /* -H (--merge): the tree keeps each sub-MSA together
+	                           and branches inside one are skipped; or NULL */
 } refine_opts;
 
 void refine_opts_default( refine_opts *o );

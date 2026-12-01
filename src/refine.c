@@ -67,6 +67,7 @@ void refine_opts_default( refine_opts *o )
 	o->nthreads = 0;
 	o->treenames = NULL;
 	o->newick = NULL;
+	o->merge = NULL;
 }
 
 /* ---- dndpre ------------------------------------------------------------ */
@@ -983,7 +984,14 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 
 	/* guide tree from the distances (fixed_musclesupg_double_treeout) */
 	steps = xcalloc( nseq, sizeof( guide_step ) );
-	guide_tree_cluster( nseq, dist, o->sueff, steps );
+	/* fixed_supg_double_treeout_constrained with --merge */
+	if( o->merge )
+	{
+		if( guide_tree_cluster_constrained( nseq, dist, o->sueff, o->merge->n, o->merge->groups, steps ) )
+			exit( 1 );
+	}
+	else
+		guide_tree_cluster( nseq, dist, o->sueff, steps );
 	halfmtx_free( dist, nseq );
 	if( o->newick )
 	{
@@ -1019,7 +1027,20 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 		c.w = &w;
 	}
 
-	if( o->nadd > 0 )
+	if( o->merge )
+	{
+		/* "Checking subalignment": every sub-MSA is one branch (the
+		 * constrained tree makes sure of it); branches inside one are
+		 * skipped.  dvtditr's commongappick on bseq is dead (bseq is
+		 * overwritten per segment). */
+		guide_step *gs = steps;
+		char *moa = xcalloc( nseq, 1 );
+		if( merge_plan( o->merge, nseq, seq_g, gs, moa ) ) exit( 1 );
+		free( moa );
+		c.skip = xcalloc( nseq, sizeof *c.skip );
+		merge_skip_branches( o->merge, nseq, t.topol, c.skip );
+	}
+	else if( o->nadd > 0 )
 	{
 		/* a branch is skipped if it would split the existing alignment
 		 * (overlapmember && !samemember with the first nseq-nadd) */

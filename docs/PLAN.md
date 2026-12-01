@@ -123,7 +123,7 @@ bisected over small commits), so testing has two levels:
 | M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
 | M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ all items; gate passed (96 regression cases, BAliBASE realcheck, 2000-case fuzz of 10 sets); see "M8 result" |
 | M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | ✅ 1.4-3.5x upstream on one thread, 3.9-7.3x on 16 (BAliBASE), all identical; see "M9 result" |
-| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | in progress |
+| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | in progress: `--merge` ✅ (see M10 result) |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -611,6 +611,33 @@ pairwise stage (L-INS-1 on 16 threads: 173 MiB, ~9 MiB per thread) and
 the per-thread arenas.  The BAliBASE timing tables above are with 8.
 
 Gate (2026-12-01): `make gate` rc=0 (linsi/ginsi/einsi/parttree 386/386 identical on BAliBASE); 2000-case fuzz (seed 8) identical for m1, m2, m3 (1997, 3 skipped), m4add, m4frag, m4dir, m4any, m4auto, m5, m8large, m8retree, m8treeout, m8aamatrix, m8addpair, m8fragpair, m8mapout; 500-case `--thread 4` fuzz (seed 9) identical for m2, m3, m4frag, m4dir, m5, m8fragpair. Sanitizers: TSan over 301 threaded cases and ASan+UBSan over 641 cases, both clean.
+
+### M10 result
+
+`--merge` (2026-12-01).  New module `merge.c` (table reading as
+`readsubalignmentstable`, the "Checking subalignment" plan, row
+preparation, dvtditr's skipped branches) and
+`guide_tree_cluster_constrained()` in `tree.c` (one port serves both
+upstream versions: `..._halfmtx_treeout_constrained` in
+disttbfast/tbfast and the full-matrix `fixed_supg_double_treeout_constrained`
+in dvtditr differ only in the matrix layout).  Upstream behaviour kept:
+- distances between a sub-MSA member and a non-member below the group's
+  largest internal distance are raised to it; a join that would split a
+  group is refused and the closest allowed pair searched (tie order as
+  upstream); branch lengths clamped at 0 (also in `--treeout`);
+- steps inside a sub-MSA are skipped ('n'); sub-MSA rows keep their gaps
+  and lose their all-gap columns unless a number in the line is negative
+  (FFT-NS / L-INS only: dvtditr ignores it, and its commongappick is dead);
+- a sub-MSA with rows of different lengths: FFT-NS-1/2 writes nothing and
+  exits 0 (disttbfast's `goto chudan`; `--reorder` too), with refinement
+  or L/G/E-INS exit 1; bad numbers, a number in two groups, `--add*`,
+  `--parttree`, `--large` exit 1; `--auto` keeps the normal tree on
+  >= 20000 sequences; `--adjustdirection` requires one direction per
+  sub-MSA;
+- the refused-pair matrix (nseq x nseq ints upstream) is a hash set.
+Verification: 7 regression cases (103 total), fuzz set `m10merge`
+(prealigned groups, shuffled order, malformed tables, CRLF, comments):
+1300 cases + 300 with `--thread 4` identical; ASan+UBSan 400 cases clean.
 
 ### Lessons for M2+
 

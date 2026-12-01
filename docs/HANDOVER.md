@@ -72,7 +72,7 @@ modes are out of scope. The user is fine with C (no C++).
   `--adjustdirectionaccurately`, lazy member lists (memory).  BAliBASE
   (>= 80 seqs): 1.4-3.5x upstream on one thread, 3.9-7.3x on 16.
 - Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
-  option"): `--fastaparttree`, `--memsave`, `--merge`, `--seed`, `--text`,
+  option"): `--fastaparttree`, `--memsave`, `--seed`, `--text`,
   `--weighti`, `--unalignlevel/--allowshift`, `--10merpair` with
   fragments, `--addtotop/--addtoroot/--addprofile/--compactmapout`,
   `--auto` on >= 200000
@@ -284,7 +284,7 @@ pushed.
 
 M10 (agreed with the user 2026-12-01), in this order, each with
 regression cases, a fuzz option set and `make quick`; gate at the end:
-1. `--merge` (subalignment table; `-H` in disttbfast/tbfast/dvtditr);
+1. `--merge` ✅ (merge.c, constrained tree; see "M10 result" in PLAN.md);
 2. `--large` with `--add`;
 3. `--auto` on >= 200000 sequences;
 4. `--unalignlevel` / `--allowshift`.

@@ -44,6 +44,7 @@ void progressive_opts_default( progressive_opts *o )
 	o->nthreads = 0;
 	o->nthreadstb = 0;
 	o->compact = 0;
+	o->merge = NULL;
 	o->noalign = 0;
 	o->treenames = NULL;
 	o->newick = NULL;
@@ -583,6 +584,20 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 			fprintf( stderr, "Constructing a tree ... " );
 			guide_tree_compact( nseq, mindist, nearest, steps );
 		}
+		else if( o->merge )
+		{
+			fprintf( stderr, "Constructing a UPGMA tree ... " );
+			if( guide_tree_cluster_constrained( nseq, mtx, o->sueff, o->merge->n, o->merge->groups, steps ) )
+			{
+				halfmtx_free( mtx, nseq );
+				free( steps );
+				free( order );
+				free( eff );
+				free( nlen );
+				return -1;
+			}
+			if( !calcpairdists ) { halfmtx_free( mtx, nseq ); mtx = NULL; }
+		}
 		else
 		{
 			fprintf( stderr, "Constructing a UPGMA tree (efffree=%d) ... ", !calcpairdists );
@@ -615,10 +630,28 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		else
 			guide_tree_weights( nseq, steps, eff );
 
+		if( o->merge )
+		{
+			/* "Checking subalignment": stop without output (goto chudan) */
+			if( !mergeoralign ) mergeoralign = xcalloc( nseq, 1 );
+			if( merge_plan( o->merge, nseq, seq, steps, mergeoralign ) )
+			{
+				if( mtx ) halfmtx_free( mtx, nseq );
+				free( mergeoralign );
+				free( steps );
+				free( order );
+				free( eff );
+				free( nlen );
+				return 1;
+			}
+		}
+
 		alloclen = maxlen*2+1;
 		bseq = xcalloc( nseq, sizeof( char * ) );
 		for( i=0; i<nseq; i++ ) bseq[i] = xcalloc( alloclen + 10, 1 );
-		if( nadd )
+		if( o->merge )
+			merge_rows( o->merge, nseq, seq, bseq, 1 );
+		else if( nadd )
 		{
 			int **members = guide_tree_members( nseq, steps );
 			add_merge_plan( nseq, nadd, steps, members, mergeoralign );

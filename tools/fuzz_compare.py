@@ -102,6 +102,10 @@ OPTION_SETS["m8fragpair"] = OPTION_SETS["m3"] + [
 OPTION_SETS["m8mapout"] = OPTION_SETS["m3"] + [
     ["--localpair"], ["--localpair"], ["--globalpair"], ["--6merpair"], ["--anysymbol"],
     ["--adjustdirection"], ["--reorder"], ["--maxiterate", "2"]]
+# M10: --merge (prealigned sub-MSAs and a table; see make_merge_input)
+OPTION_SETS["m10merge"] = OPTION_SETS["m3"] + [
+    ["--localpair"], ["--globalpair"], ["--genafpair"], ["--maxiterate", "2"], ["--maxiterate", "1000"],
+    ["--auto"], ["--treeout"], ["--retree", "0"], ["--adjustdirection"], ["--anysymbol"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
     "m8mapout": [["--mapout"]],
@@ -219,6 +223,69 @@ def make_add_input(rng):
     return org, new
 
 
+def make_merge_input(rng):
+    """Sub-MSAs (aligned rows from a group root, gap runs, all-gap columns)
+    and unaligned single sequences, shuffled, with the table for --merge.
+    Some tables are malformed or name an unaligned group on purpose."""
+    nuc = rng.random() < 0.4
+    alpha = NT if nuc else AA
+    length = rng.choice([10, 40, 100, 300, 800])
+    root = [rng.choice(alpha) for _ in range(length)]
+    sub, gap = rng.uniform(0.02, 0.4), rng.uniform(0.0, 0.3)
+    rows, groups = [], []
+    for g in range(rng.choice([1, 2, 2, 3, 4, 6])):
+        groot = [rng.choice(alpha) if rng.random() < sub else c for c in root]
+        size = rng.choice([1, 2, 2, 3, 5, 8])
+        grows = []
+        for _ in range(size):
+            row, inrun = [], False
+            for c in groot:
+                inrun = rng.random() < (0.7 if inrun else gap / 4)
+                row.append("-" if inrun else (rng.choice(alpha) if rng.random() < sub / 2 else c))
+            grows.append(row)
+        for _ in range(rng.randint(0, 3)):  # all-gap columns
+            k = rng.randrange(len(groot) + 1)
+            for row in grows:
+                row.insert(k, "-")
+        if size > 1 and rng.random() < 0.03:  # not aligned
+            grows[-1] = grows[-1][:-1]
+        grows = ["".join(r) for r in grows]
+        if nuc and rng.random() < 0.3:  # the whole group reversed
+            grows = [r.translate(COMP)[::-1] for r in grows]
+        if rng.random() < 0.1:
+            grows = [r.lower() for r in grows]
+        groups.append([len(rows) + i for i in range(size)])
+        rows += grows
+    singles = evolve(rng, alpha, rng.choice([0, 1, 2, 4, 8]), length, sub, rng.uniform(0.0, 0.06))
+    rows += singles
+    order = list(range(len(rows)))
+    rng.shuffle(order)
+    pos = {old: new for new, old in enumerate(order)}
+    width = rng.choice([60, 1000])
+    text = "".join(">seq%d t\n" % pos[o] + "\n".join(rows[o][j:j + width] for j in range(0, len(rows[o]), width)) + "\n"
+                   for o in order)
+    lines = []
+    for g in groups:
+        nums = [pos[m] + 1 for m in g]
+        rng.shuffle(nums)
+        if rng.random() < 0.1:
+            nums[0] = -nums[0]  # preserve all-gap columns
+        lines.append(rng.choice([" ", "  ", "\t"]).join(map(str, nums)) + rng.choice(["", " ", " # comment"]))
+    r = rng.random()
+    if r < 0.02 and lines:
+        lines.append(lines[0].split()[0])  # a sequence in two groups
+    elif r < 0.04:
+        lines.append(str(len(rows) + 1))  # no such sequence
+    elif r < 0.05:
+        lines.append("1 x 2")  # format error
+    if rng.random() < 0.1:
+        lines.insert(0, "# table")
+    if rng.random() < 0.1:
+        lines.insert(rng.randrange(len(lines) + 1), "")
+    table = rng.choice(["\n", "\r\n"]).join(lines) + rng.choice(["\n", ""])
+    return text, table
+
+
 def run(cmd):
     """(status, stdout); a <input>.tree file (--treeout) and an
     <addfile>.map file (--mapout) are appended to stdout and removed, so
@@ -276,6 +343,12 @@ def one(case):
                   rng.choice(["--add", "--addfragments", "--addfull", "--addlong"]) if optset == "m8mapout" else
                   rng.choice(["--addfragments", "--addfull", "--addlong"]))
         extra = [addopt, addpath]
+    elif optset == "m10merge":
+        text, addtext = make_merge_input(rng)
+        tabpath = os.path.join(OUT, f"{optset}_{seed}.tab")
+        with open(tabpath, "w", newline="") as f:
+            f.write(addtext)
+        extra = ["--merge", tabpath]
     else:
         text = make_input(rng, optset)
     opts = []

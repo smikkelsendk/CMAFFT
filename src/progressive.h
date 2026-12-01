@@ -4,6 +4,7 @@
 
 #include "scoring.h"
 #include "add.h"
+#include "merge.h"
 
 typedef struct {
 	int nguidetree;     /* guide trees to build (FFT-NS-1: 1, FFT-NS-2: 2) */
@@ -28,6 +29,7 @@ typedef struct {
 	int compact;        /* "very compact" guide tree (--large, --auto on
 	                       >= 20000 sequences): nearest-neighbour tree,
 	                       O(nseq) memory instead of the distance matrix */
+	const merge_table *merge; /* --merge (-H): sub-MSAs kept intact, or NULL */
 } progressive_opts;
 
 void progressive_opts_default( progressive_opts *o );
@@ -37,7 +39,9 @@ void progressive_opts_default( progressive_opts *o );
  * On success returns 0, sets *aln to nseq malloc'd aligned sequences and
  * *order to the leaf order of the last guide tree (NULL for a single
  * sequence).  With keeplength, *deletelist (if not NULL) receives the
- * residues deleted from each added sequence (see add.h). */
+ * residues deleted from each added sequence (see add.h).  With merge,
+ * returns 1 (*aln = NULL) if a sub-MSA is not aligned: upstream's
+ * disttbfast then stops without output and the script goes on. */
 int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, char **seq,
                        char ***aln, int **order, add_gappos ***deletelist );
 
