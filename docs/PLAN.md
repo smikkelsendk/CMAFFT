@@ -634,7 +634,11 @@ in dvtditr differ only in the matrix layout).  Upstream behaviour kept:
   `--parttree`, `--large` exit 1; `--auto` keeps the normal tree on
   >= 20000 sequences; `--adjustdirection` requires one direction per
   sub-MSA;
-- the refused-pair matrix (nseq x nseq ints upstream) is a hash set.
+- the refused-pair matrix (nseq x nseq ints upstream) is a hash set;
+- not emulated: when a sub-MSA is not one branch (e.g. one group holding
+  every sequence: no side of any step equals it), upstream also copies
+  the guide tree to `./GuideTree` in the working directory; cmafft only
+  gives the same (empty) output and exit status.
 Verification: 7 regression cases (103 total), fuzz set `m10merge`
 (prealigned groups, shuffled order, malformed tables, CRLF, comments):
 1300 cases + 300 with `--thread 4` identical; ASan+UBSan 400 cases clean.
