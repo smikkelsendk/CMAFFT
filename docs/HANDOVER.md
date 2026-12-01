@@ -288,7 +288,10 @@ are done; nothing is pushed.  Candidates, none decided with the user:
   `--addprofile`/`--addtotop`/`--addtoroot`, `--compactmapout`,
   `--unalignlevel`/`--allowshift`, `--fastaparttree`, `--memsave`,
   `--text`, `--weighti`, `--auto` on >= 200000 sequences, ...);
-- memory with many threads in refinement (8 slots x L^2 matrices);
+- memory with many threads: refinement capped at 4 threads by default
+  (`--threadit`, upstream min(N, 8)); the pairwise stage still grows
+  ~9 MiB per thread; a memory-aware `--memsave`-like thread policy was
+  discussed but not decided;
 - `sp_intergroup_score` (~10% of x-INS-i/FFT-NS-i refinement) and
   `local_align` (L-INS pairwise) are the untouched hot spots.
 

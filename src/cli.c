@@ -464,7 +464,12 @@ static void parse_options( options *o, int argc, char **argv )
 
 	if( !o->opdistspecified ) o->gopdist = o->gop;
 	if( o->numthreadstb < 0 ) o->numthreadstb = o->numthreads < 16 ? o->numthreads : 16;
-	if( o->numthreadsit < 0 ) o->numthreadsit = o->numthreads < 8 ? o->numthreads : 8;
+	/* refinement: upstream's script uses min(N, 8); cmafft uses min(N, 4).
+	 * Each refinement thread holds an alignment copy plus L x L DP
+	 * matrices, and past 4 most speculative trials are cancelled
+	 * (BB30013 L-INS-i: refinement 3.5 s / 191 MiB peak at 4 threads,
+	 * 3.4 s / 346 MiB at 8).  The thread count never changes the output. */
+	if( o->numthreadsit < 0 ) o->numthreadsit = o->numthreads < 4 ? o->numthreads : 4;
 
 	/* aof=`awk "BEGIN{print 0.0 + \"$similarityoffset\" + $aof}"`, same for laof, pgaof */
 	{

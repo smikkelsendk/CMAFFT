@@ -373,8 +373,8 @@ of FFT-NS-i or L-INS-i give different alignments), so it cannot be a
 target; upstream's threaded progressive stages give the same output as
 single-threaded ones.  Thread counts follow the script: `--thread N` for
 the distances and the all-pairs stage, `--threadtb` (default min(N, 16))
-for the progressive trees, `--threadit` (default min(N, 8)) for the
-refinement.  The caps matter on this machine: with 16 or 32 speculative
+for the progressive trees, `--threadit` (default min(N, 8); cmafft uses min(N, 4) since M9, see
+"M9 result") for the refinement.  The caps matter on this machine: with 16 or 32 speculative
 trials, refinement was slower than with 8 (L-INS-i 100 x 400: 13.4 s with
 8 slots, 18.4 s with 16, 28.5 s with 32).
 
@@ -587,10 +587,27 @@ E-INS-i 100 x 1 kb DNA 151 -> 84.
 
 Memory with 16 threads: on BAliBASE up to ~400 MiB (mean ~104; upstream
 single-threaded at most 62).  The peak is the speculative refinement:
-each of the 8 trial slots holds an L x L constraint matrix (`imp`) and
-traceback matrix, as upstream's threaded refinement does per thread; it
-grows with the square of the alignment length.  glibc's per-thread
-arenas add 10-20%.
+each trial slot (one per `--threadit` thread, default min(N, 8) as in
+upstream's script) holds an alignment copy, an L x L constraint matrix
+(`imp`) and a traceback matrix, as upstream's threaded refinement does per
+thread; it grows with the square of the alignment length.  glibc's
+per-thread arenas add 10-20%.
+
+`--threadit` default lowered to min(N, 4) (output is independent of it).
+Refinement alone on BB30013 (86 x 656), time / whole-run peak:
+
+| threads | L-INS-i refine | FFT-NS-i refine |
+|---|---|---|
+| 1 | 6.1 s / 53 MiB | 9.7 s / 46 MiB |
+| 2 | 4.8 s / 100 MiB | 5.6 s / 73 MiB |
+| 4 | 3.5 s / 191 MiB | 3.3 s / 154 MiB |
+| 8 | 3.4 s / 346 MiB | 2.3 s / 322 MiB |
+
+Whole run with `--thread 16`, threadit 8 -> 4: L-INS-i 4.0 s / 381 MiB ->
+4.1 s / 225; FFT-NS-i 2.5 / 355 -> 3.5 / 206; G-INS-i 3.2 / 330 -> 3.3 /
+188; E-INS-i 4.6 / 352 -> 4.7 / 216.  The rest of the peak is now the
+pairwise stage (L-INS-1 on 16 threads: 173 MiB, ~9 MiB per thread) and
+the per-thread arenas.  The BAliBASE timing tables above are with 8.
 
 Gate (2026-12-01): `make gate` rc=0 (linsi/ginsi/einsi/parttree 386/386 identical on BAliBASE); 2000-case fuzz (seed 8) identical for m1, m2, m3 (1997, 3 skipped), m4add, m4frag, m4dir, m4any, m4auto, m5, m8large, m8retree, m8treeout, m8aamatrix, m8addpair, m8fragpair, m8mapout; 500-case `--thread 4` fuzz (seed 9) identical for m2, m3, m4frag, m4dir, m5, m8fragpair. Sanitizers: TSan over 301 threaded cases and ASan+UBSan over 641 cases, both clean.
 
