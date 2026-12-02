@@ -41,6 +41,11 @@ $(BUILD)/win/cmafft.exe: $(SRC) src/*.h
 	@mkdir -p $(dir $@)
 	$(WINCC) $(MYCFLAGS) $(WINFLAGS) -o $@ $(SRC) $(WINLDFLAGS) $(LDLIBS)
 
+# standalone test packages for Windows (zip, with cmafft.exe) and macOS
+# (tar.gz, source + build script); see tools/mkbundle.py
+bundles:
+	python3 -I tools/mkbundle.py
+
 test: $(BUILD)/cmafft
 	tests/run_tests.sh -k "$$(cat tests/supported_cases)" $(BUILD)/cmafft
 
@@ -115,4 +120,4 @@ realcheck: $(BUILD)/cmafft
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/cmafft
 
-.PHONY: all windows test test-all unit quick gate check realcheck clean
+.PHONY: all windows bundles test test-all unit quick gate check realcheck clean

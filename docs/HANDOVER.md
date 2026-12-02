@@ -316,7 +316,11 @@ Verified: Windows binary under wine: corpus 132/132, all 21 fuzz sets
 (100 each, seed 61) + 2 threaded identical; generic (no x86 asm/SIMD) and
 `-funsigned-char` builds 132/132 + fuzz.  `tools/portcheck.sh pack` (Linux)
 / `check` (other machine, no upstream needed, see README) for the user's
-Mac mini and Windows VM; not run there yet.  Remaining libm risk: `sin`
+Mac mini and Windows VM; not run there yet.  `make bundles`
+(tools/mkbundle.py, tools/bundle/): standalone zip (Windows: cmafft.exe +
+run_tests.bat) and tar.gz (macOS: src + build.sh + run_tests.sh), 2526
+cases with expected outputs, no bash/python needed; wine's `fc` lacks
+`/b` (CMAFFT_FC=fc to test the .bat there).  Remaining libm risk: `sin`
 (FFT tables) and `log10` (JTT/TM matrices) may differ in the last bit.
 
 ## Other candidates (not decided)

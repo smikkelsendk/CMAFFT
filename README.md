@@ -90,3 +90,18 @@ tools/portcheck.sh check     # make, regression corpus, 2100 fuzz cases
 
 It prints one line per set and ends with `PORTCHECK OK` or
 `PORTCHECK FAILED` (exit status 0 / 1).  No upstream build is needed there.
+
+Without a checkout, bash or python on the other machine: standalone
+packages with the same cases (regression corpus + the pack's fuzz cases,
+some again with `--thread 4`; 2526 in all) and upstream's expected outputs:
+
+```sh
+make bundles     # build/cmafft-windows-x86_64.zip: cmafft.exe + run_tests.bat
+                 # build/cmafft-macos.tar.gz: src/ + build.sh + run_tests.sh
+```
+
+Windows: unzip, run `run_tests.bat` (cmd, compares with `fc /b`).  macOS:
+`tar xzf`, `./build.sh` (Xcode command line tools), `./run_tests.sh`.  Both
+end with `ALL IDENTICAL` and list differing cases in `out/results.txt`.
+Made by `tools/mkbundle.py` from build/fuzz_cache (`make windows` needs the
+MinGW UCRT cross compiler).

@@ -31,6 +31,7 @@ CACHE = os.path.join(ROOT, "build", "fuzz_cache")
 TIMEOUT = 600
 NEW_EXTRA = []   # --thread N for cmafft only
 USE_CACHE = [True]
+EXPORT = [None]   # --export DIR: write cached cases as a standalone test bundle
 CACHE_ONLY = [False]   # --cache-only: never run the oracle (other platforms)
 PACK = [None]          # --pack FILE: append the cache stems used, one per line
 MAX_SIZE = [0]   # --max-size: skip cases with more residues than this
@@ -427,6 +428,32 @@ def ref_run(opts, text, addtext, cmd):
     return rc, out
 
 
+def export_case(name, opts, path, extra, ref):
+    """Write the case to the bundle EXPORT[0] (see tools/mkbundle.py): its
+    inputs to data/, upstream's stdout, .tree and .map to expected/, and a
+    line `name|rc|treefile|mapfile|args` to cases.fuzz (paths relative to
+    the bundle, '-' for none)."""
+    d = EXPORT[0]
+    rc, out = ref
+    out, _, mp = out.partition(b"\n==MAP==\n") if b"\n==MAP==\n" in out else (out, None, None)
+    out, _, tr = out.partition(b"\n==TREE==\n") if b"\n==TREE==\n" in out else (out, None, None)
+    for ext, data in ((".out", out), (".tree", tr), (".map", mp)):
+        if data is not None:
+            with open(os.path.join(d, "expected", name + ext), "wb") as f:
+                f.write(data)
+    def local(a):
+        if os.path.isabs(a) and os.path.exists(a):
+            with open(a, "rb") as f, open(os.path.join(d, "data", os.path.basename(a)), "wb") as g:
+                g.write(f.read())
+            return "data/" + os.path.basename(a)
+        return a
+    args = [local(a) for a in opts + [path]]
+    tree = args[-1] + ".tree"
+    mapf = local(extra[1]) + ".map" if extra and extra[1].endswith(".add.fa") else "-"
+    with open(os.path.join(d, "cases.fuzz"), "a") as f:
+        f.write(f"{name}|{rc}|{tree}|{mapf}|{' '.join(args)}\n")
+
+
 def one(case):
     idx, seed, optset = case
     rng = random.Random(seed)
@@ -473,6 +500,12 @@ def one(case):
         if extra:
             os.remove(extra[1])
         return idx, True, opts, path, ref[0], None
+    if EXPORT[0]:
+        export_case(f"{optset}_{seed}", opts, path, extra, ref)
+        os.remove(path)
+        if extra:
+            os.remove(extra[1])
+        return idx, True, opts, path, ref[0], ref[0]
     new = run([NEW] + NEW_EXTRA + opts + [path])
     ok = ref == new
     if ok:
@@ -496,7 +529,15 @@ def main():
     ap.add_argument("--cache", default=None, help="the oracle cache directory (default build/fuzz_cache)")
     ap.add_argument("--max-size", type=int, default=0,
                     help="skip cases with more residues than this (quick runs)")
+    ap.add_argument("--export", default=None,
+                    help="with --cache-only: write the cached cases to this test bundle directory")
     a = ap.parse_args()
+    if a.export:
+        EXPORT[0] = a.export
+        a.cache_only = True
+        a.j = 1   # cases.fuzz in case order
+        for sub in ("data", "expected"):
+            os.makedirs(os.path.join(a.export, sub), exist_ok=True)
     USE_CACHE[0] = not a.no_cache
     MAX_SIZE[0] = a.max_size
     CACHE_ONLY[0] = a.cache_only
