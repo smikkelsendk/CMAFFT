@@ -30,7 +30,7 @@ jobs:
             echo "::error title=$name::$(grep -A6 "^FAIL *$name " corpus.log | tail -n +2 | tr '\n' '|' | cut -c1-400)"
           done
           exit $rc
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: cmafft-${{ matrix.os }}
@@ -49,7 +49,7 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          install: make bc mingw-w64-ucrt-x86_64-gcc
+          install: make bc diffutils mingw-w64-ucrt-x86_64-gcc
       - name: compiler
         run: gcc --version
       - name: build
@@ -63,7 +63,7 @@ jobs:
             echo "::error title=$name::$(grep -A6 "^FAIL *$name " corpus.log | tail -n +2 | tr '\n' '|' | cut -c1-400)"
           done
           exit $rc
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: cmafft-windows
