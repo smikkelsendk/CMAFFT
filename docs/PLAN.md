@@ -797,6 +797,22 @@ m10largeadd, m4add, m8mapout, m3, m8addpair, m4frag, m4auto all identical;
 500 with `--thread 4` for m11profile and m3 identical; ASan+UBSan clean on
 the gep/addprofile corpus cases.
 
+### v7.526-2 (2026-12-02)
+
+Two fixes that change neither stdout nor the exit status of any run:
+- `--quiet`: upstream sends all of stderr to /dev/null, fatal errors
+  included.  cmafft points stderr at a `tmpfile()`; `die()` writes to the
+  real stderr (`error_stream`), and any other failed run prints the last
+  12 lines of the log at exit.  Falls back to upstream's /dev/null if no
+  temporary file can be made.
+- `--thread`/`--threadtb`/`--threadit` above the core count are lowered to
+  it: per-thread work space (k-mer scratch, DP workspaces) is allocated up
+  front, so `--thread 100000` on 3 sequences took 4.6 s and 18.5 GB.
+Tests: corpus cases `quiet_error` (`expected/<name>.errgrep`: text that
+must be in stderr, a new `run_tests.sh` feature; fails against upstream)
+and `thread_many` (137 total); `make quick`; 30 m2 cases with `--thread
+1000`.
+
 ### Lessons for M2+
 
 - Differential tests that link upstream's objects and simulate whole runs

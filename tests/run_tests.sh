@@ -11,7 +11,9 @@
 # MAFFT_COMMAND defaults to ./build/cmafft.  Every case is run with
 # --thread 0 equivalent defaults (single threaded) so results are
 # deterministic.  The exit code of the command and its stdout are compared;
-# stderr is kept in tests/out/ for inspection only.
+# stderr is kept in tests/out/ for inspection only, except that a case with
+# expected/<name>.errgrep must have that text in its stderr (cmafft only:
+# -g leaves .errgrep files alone).
 set -u
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
@@ -91,7 +93,11 @@ while IFS=$'\t' read -r name args; do
 	if [ -e "$exp/$name.tree" ] || [ -e "$outdir/$name.tree" ]; then
 		cmp -s "$exp/$name.tree" "$outdir/$name.tree" || treeok=0
 	fi
-	if cmp -s "$exp/$name.out" "$outdir/$name.out" && cmp -s "$exp/$name.rc" "$outdir/$name.rc" && [ $treeok = 1 ]; then
+	errok=1
+	if [ -e "$exp/$name.errgrep" ]; then
+		grep -qF -- "$(cat "$exp/$name.errgrep")" "$outdir/$name.err" || errok=0
+	fi
+	if cmp -s "$exp/$name.out" "$outdir/$name.out" && cmp -s "$exp/$name.rc" "$outdir/$name.rc" && [ $treeok = 1 ] && [ $errok = 1 ]; then
 		pass=$((pass + 1)) status=ok
 	else
 		fail=$((fail + 1)) status=FAIL failed+=("$name")

@@ -167,3 +167,10 @@ addprofile_unaligned_p | --addprofile $D/prof_unaligned.aln $D/add_base.aln
 gep_unequal_refine_d  | --gep 1.0 --retree 1 --globalpair --unalignlevel 0 --maxiterate 2 $D/gep_unequal.fa
 large_iter_keeplen_p  | --large --maxiterate 2 --keeplength --add $D/prof_small.aln $D/add_base.aln
 gep_addprofile_stale_d | --lop -3.0 --gep 1.0 --globalpair --maxiterate 1000 --addprofile $D/gep_prof_add.fa $D/gep_prof_base.fa
+
+# --- v7.526-2 -------------------------------------------------------------
+# --quiet keeps fatal messages (upstream discards them): same stdout and
+# status as upstream, the message is checked via expected/<name>.errgrep
+quiet_error           | --quiet --bl 99 $D/p_small.fa
+# more threads than cores: lowered to the core count, same output
+thread_many           | --thread 100000 $D/p_small.fa

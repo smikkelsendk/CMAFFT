@@ -17,6 +17,7 @@
 #include <io.h>
 #define NULL_DEVICE "NUL"
 #else
+#include <unistd.h>
 #define NULL_DEVICE "/dev/null"
 #endif
 
@@ -35,18 +36,26 @@
 #include "parallel.h"
 #include "kmer.h"
 
-#define CMAFFT_VERSION "v7.526-1 (cmafft)"
+#define CMAFFT_VERSION "v7.526-2 (cmafft)"
 
 /* ------------------------------------------------------------------------ */
 /* small helpers                                                             */
 
+/* Where fatal messages go: stderr, or with --quiet the real stderr while
+ * progress output goes to a temporary file (see quiet_start). */
+static FILE *error_stream;
+static int fatal_shown;   /* --quiet: the message already went to the real stderr */
+
 static void die( const char *fmt, ... )
 {
 	va_list ap;
+	FILE *err = error_stream ? error_stream : stderr;
 	va_start( ap, fmt );
-	vfprintf( stderr, fmt, ap );
+	vfprintf( err, fmt, ap );
 	va_end( ap );
-	fputc( '\n', stderr );
+	fputc( '\n', err );
+	fflush( err );
+	if( error_stream ) fatal_shown = 1;
 	exit( 1 );
 }
 
@@ -492,6 +501,14 @@ static void parse_options( options *o, int argc, char **argv )
 	o->infile = argv[argc-1];
 
 	if( !o->opdistspecified ) o->gopdist = o->gop;
+	/* More threads than cores only cost memory (per-thread work space is
+	 * allocated up front); the output does not depend on the count. */
+	{
+		int ncores = par_nthreads( -1 );
+		if( o->numthreads > ncores ) o->numthreads = ncores;
+		if( o->numthreadstb > ncores ) o->numthreadstb = ncores;
+		if( o->numthreadsit > ncores ) o->numthreadsit = ncores;
+	}
 	if( o->numthreadstb < 0 ) o->numthreadstb = o->numthreads < 16 ? o->numthreads : 16;
 	/* refinement threads (--threadit): chosen in iterative_refinement(),
 	 * once --auto has picked the strategy */
@@ -1618,6 +1635,55 @@ static int run_parttree( const options *o, const char *input, size_t inlen, seqs
 	return 0;
 }
 
+/* --quiet: upstream sends all of stderr to /dev/null, fatal errors
+ * included.  cmafft keeps stderr in a temporary file instead: die() writes
+ * to the real stderr, and any other failed run prints the last lines of
+ * the log at exit (where the error is). */
+static FILE *quiet_log;
+static int run_ok;
+
+static void quiet_flush( void )
+{
+	char tail[4096];
+	long size, from;
+	size_t n, k = 0;
+	if( !quiet_log || run_ok || fatal_shown ) return;
+	fflush( stderr );
+	fseek( quiet_log, 0, SEEK_END );
+	size = ftell( quiet_log );
+	from = size > (long)sizeof tail ? size - (long)sizeof tail : 0;
+	fseek( quiet_log, from, SEEK_SET );
+	n = fread( tail, 1, sizeof tail, quiet_log );
+	if( from > 0 ) { while( k < n && tail[k] != '\n' ) k++; if( k < n ) k++; }   /* whole lines */
+	{
+		/* the last 12 lines: the error, not the progress before it */
+		size_t e = n, lines = 0;
+		if( e > k && tail[e-1] == '\n' ) e--;
+		while( e > k && lines < 12 ) { e--; if( tail[e] == '\n' ) lines++; }
+		if( lines == 12 ) k = e + 1;
+	}
+	fwrite( tail + k, 1, n - k, error_stream );
+	fflush( error_stream );
+}
+
+static void quiet_start( void )
+{
+	int fd;
+	fflush( stderr );
+	fd = dup( fileno( stderr ) );
+	quiet_log = tmpfile();
+	if( fd >= 0 && quiet_log && ( error_stream = fdopen( fd, "w" ) ) && dup2( fileno( quiet_log ), fileno( stderr ) ) >= 0 )
+	{
+		atexit( quiet_flush );
+		return;
+	}
+	/* no temporary file: progress and errors both silenced, as upstream */
+	if( quiet_log ) fclose( quiet_log );
+	quiet_log = NULL;
+	error_stream = NULL;
+	if( !freopen( NULL_DEVICE, "w", stderr ) ) die( "cmafft: cannot silence stderr" );
+}
+
 int main( int argc, char **argv )
 {
 	options o;
@@ -1643,7 +1709,7 @@ int main( int argc, char **argv )
 	parse_options( &o, argc, argv );
 	o.newick = &newick;
 
-	if( o.quiet && !freopen( NULL_DEVICE, "w", stderr ) ) die( "cmafft: cannot silence stderr" );
+	if( o.quiet ) quiet_start();
 
 	if( o.addfile )
 	{
@@ -1944,5 +2010,6 @@ output:
 	free( input );
 	free( order );
 	free( strategy );
+	run_ok = 1;
 	return 0;
 }

@@ -108,7 +108,11 @@ stand for:
 | `nwns` / `nwnsi` | `--nofft` / `--nofft --maxiterate 2` |
 
 `--thread -1` uses all cores; without `--thread`, CMAFFT runs on one thread,
-as MAFFT does.
+as MAFFT does. A larger `--thread` count than the machine has cores is
+lowered to the core count (the output does not depend on it).
+
+`--quiet` hides the progress messages, as in MAFFT, but when a run fails
+CMAFFT still prints the error (MAFFT's `--quiet` discards it).
 
 ### Supported
 
@@ -137,7 +141,7 @@ Upstream MAFFT 7.526 is the oracle. Every test compares CMAFFT's output
 with MAFFT's, byte for byte.
 
 ```sh
-make test            # regression corpus: 135 cases against tests/expected/
+make test            # regression corpus: 137 cases against tests/expected/
 ```
 
 That needs nothing else. The deeper tests need the upstream sources and

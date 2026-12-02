@@ -1,4 +1,4 @@
-First release of CMAFFT: a single-executable drop-in replacement for
+CMAFFT is a single-executable drop-in replacement for
 [MAFFT](https://mafft.cbrc.jp/alignment/software/) 7.526 whose output is
 byte-for-byte identical to MAFFT's (run on Linux), for every supported
 option and every `--thread` count.
@@ -6,6 +6,19 @@ option and every `--thread` count.
 CMAFFT is an independent port, not an official MAFFT release. Please cite
 MAFFT (Katoh & Standley 2013, *Mol. Biol. Evol.* 30:772-780) for the
 algorithms.
+
+## Changes since v7.526-1
+
+Alignments and exit statuses are unchanged; both fixes concern runs that
+went wrong without saying so.
+
+- `--quiet` now shows the error when a run fails.  It still hides the
+  progress messages, but MAFFT's `--quiet` (and v7.526-1) also discarded
+  fatal errors, so a failed run printed nothing and only the exit status
+  told.
+- A `--thread` (`--threadtb`, `--threadit`) count above the number of cores
+  is lowered to it.  Work space is allocated per thread up front, so e.g.
+  `--thread 100000` used 18 GB of memory on a three-sequence input.
 
 ## Downloads
 
