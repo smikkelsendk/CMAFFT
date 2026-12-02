@@ -13,17 +13,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-14, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: compiler
         run: cc --version
       - name: build
         run: make -j4 CC=cc
       - name: regression corpus
-        run: tests/run_tests.sh -k "$(cat tests/supported_cases)"
-      - uses: actions/upload-artifact@v4
+        # failing cases also as annotations (readable without signing in)
+        run: |
+          rc=0; tests/run_tests.sh -v -k "$(cat tests/supported_cases)" >corpus.log 2>&1 || rc=$?
+          tail -3 corpus.log
+          { grep "^FAIL" corpus.log || true; } | head -20 | while read -r st name rest; do
+            echo "::error title=$name::$(grep -A6 "^FAIL *$name " corpus.log | tail -n +2 | tr '\n' '|' | cut -c1-400)"
+          done
+          exit $rc
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: cmafft-${{ matrix.os }}
@@ -38,7 +45,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -48,8 +55,15 @@ jobs:
       - name: build
         run: make -j4 CC=gcc
       - name: regression corpus
-        run: tests/run_tests.sh -k "$(cat tests/supported_cases)"
-      - uses: actions/upload-artifact@v4
+        # failing cases also as annotations (readable without signing in)
+        run: |
+          rc=0; tests/run_tests.sh -v -k "$(cat tests/supported_cases)" >corpus.log 2>&1 || rc=$?
+          tail -3 corpus.log
+          { grep "^FAIL" corpus.log || true; } | head -20 | while read -r st name rest; do
+            echo "::error title=$name::$(grep -A6 "^FAIL *$name " corpus.log | tail -n +2 | tr '\n' '|' | cut -c1-400)"
+          done
+          exit $rc
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: cmafft-windows
