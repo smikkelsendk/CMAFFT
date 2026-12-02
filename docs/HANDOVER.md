@@ -82,7 +82,7 @@ modes are out of scope. The user is fine with C (no C++).
   outside the merged groups), addsingle with `--localpair` or near the
   memsave switch, the steps of `direction` (each sees earlier reversals),
   the fast (non-accurate) `--adjustdirection`.
-- `make test-all` and `make test` both run all corpus cases (96 now)
+- `make test-all` and `make test` both run all corpus cases (124 now)
   (`tests/supported_cases` is the name regex).
 
 ## Local environment (not in git)
