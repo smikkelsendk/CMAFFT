@@ -1,0 +1,103 @@
+name: release
+
+# Push a tag v<MAFFT version>-<n> (e.g. v7.526-1): build the binaries, run
+# the regression corpus with each of them, and publish a GitHub release
+# with the archives, SHA-256 sums and .github/release-notes.md.
+# Run it by hand (Actions > release > Run workflow) for a dry run: it builds
+# and tests everything but publishes nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            ldflags: -static
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            ldflags: -static
+          - os: macos-15
+            target: macos-arm64
+            ldflags: ''
+          - os: macos-15-intel
+            target: macos-x86_64
+            ldflags: ''
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v5
+      - name: build
+        run: |
+          cc --version
+          make -j4 CC=cc LDFLAGS="${{ matrix.ldflags }}"
+          build/cmafft --version
+      - name: regression corpus
+        run: tests/run_tests.sh -k "$(cat tests/supported_cases)" >corpus.log 2>&1 || { grep '^FAIL\|failed' corpus.log; exit 1; }
+      - name: package
+        run: |
+          d=cmafft-${GITHUB_REF_NAME}-${{ matrix.target }}
+          mkdir "$d" && cp build/cmafft LICENSE README.md "$d"/
+          tar czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.target }}
+          path: cmafft-*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: make bc diffutils zip mingw-w64-ucrt-x86_64-gcc
+      - name: build
+        run: |
+          gcc --version
+          make -j4 CC=gcc
+          build/cmafft.exe --version
+      - name: regression corpus
+        run: tests/run_tests.sh -k "$(cat tests/supported_cases)" >corpus.log 2>&1 || { grep '^FAIL\|failed' corpus.log; exit 1; }
+      - name: package
+        run: |
+          d=cmafft-${GITHUB_REF_NAME}-windows-x86_64
+          mkdir "$d" && cp build/cmafft.exe LICENSE README.md "$d"/
+          zip -r "$d.zip" "$d"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-x86_64
+          path: cmafft-*.zip
+
+  release:
+    needs: [unix, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums
+        run: cd dist && sha256sum cmafft-* > SHA256SUMS && cat SHA256SUMS
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "cmafft $GITHUB_REF_NAME (MAFFT ${v%%-*})" \
+            --notes-file .github/release-notes.md
