@@ -16,11 +16,15 @@ typedef struct {
  * with MAFFT's mixed linkage:
  *   d(new, x) = min(d0, d1) * (1 - sueff) + (d0 + d1) * sueff / 2
  * (sueff 0 = single linkage, 1 = average of the two).  steps has n-1 entries. */
-int guide_tree_cluster( int n, double **dist, double sueff, int efffree, guide_step *steps );
+int guide_tree_cluster( int n, double **dist, double sueff, int efffree, int treestr, guide_step *steps );
 /* Returns -1 where upstream reads out of range (no distance below its 999.9
  * sentinel at the first merge) or, with efffree (rows freed as clusters are
  * merged, as tbfast, addsingle, splittbfast and some disttbfast calls do),
- * dereferences a freed row: upstream crashes there, so callers exit 1. */
+ * dereferences a freed row: upstream crashes there, so callers exit 1.
+ * With treestr (the *_treeout variants, which build a Newick string per
+ * cluster: dvtditr and addsingle always, tbfast/disttbfast with -t) it is
+ * also -1 when a stale merge names a cluster already merged away, whose
+ * string upstream has set to NULL (strlen crash). */
 #define GUIDE_TREE_CRASH "\nThe guide tree cannot be built from these distances (upstream MAFFT crashes here).\n"
 
 

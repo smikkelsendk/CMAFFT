@@ -164,3 +164,6 @@ addprofile_ginsi_p    | --addprofile $D/prof_tiny.aln --globalpair --maxiterate 
 addprofile_linsi_p    | --addprofile $D/prof_small.aln --localpair --maxiterate 1000 $D/add_base.aln
 addprofile_notclade_p | --addprofile $D/prof_small.aln $D/add_base.aln
 addprofile_unaligned_p | --addprofile $D/prof_unaligned.aln $D/add_base.aln
+gep_unequal_refine_d  | --gep 1.0 --retree 1 --globalpair --unalignlevel 0 --maxiterate 2 $D/gep_unequal.fa
+large_iter_keeplen_p  | --large --maxiterate 2 --keeplength --add $D/prof_small.aln $D/add_base.aln
+gep_addprofile_stale_d | --lop -3.0 --gep 1.0 --globalpair --maxiterate 1000 --addprofile $D/gep_prof_add.fa $D/gep_prof_base.fa

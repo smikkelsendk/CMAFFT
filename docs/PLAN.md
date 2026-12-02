@@ -104,7 +104,7 @@ bisected over small commits), so testing has two levels:
 - **Gate, once per set of features or optimisations (hours):**
   `make gate` (= `make check` + `make realcheck`), a 2000-case fuzz of
   each affected option set, mutation checks for new differential tests,
-  then update PLAN/HANDOVER.  A difference found here is bisected over
+  then update PLAN.md.  A difference found here is bisected over
   the local commits.
 - **Not part of either:** timing runs (`realbench.py run -j 1`) measure
   progress; they are run when optimising, on an idle machine.
@@ -507,7 +507,7 @@ All the planned missing options are ported, identical to upstream:
 | `--mapout` / `--mapoutfile` | `deletemap_text` in cli.c, written as `<addfile>.map` |
 
 Still refused: `--compactmapout`, `--10merpair` with fragments, and the
-options listed in HANDOVER.md.
+options listed under "Not supported" in README.md.
 
 Upstream quirks kept: with the full constraint table (`--addfragments
 --localpair`) `fillimp` still swaps block coordinates when `orinum1 >
@@ -768,6 +768,34 @@ cases (132 total); fuzz sets `m11profile` (FFT-NS/NW-NS, refined, `--large`,
 (L/G/E-INS, 972/972), profiles from roots at varying distance so ~20% are
 not a cluster upstream; ASan+UBSan clean (600 fuzz cases + the new
 regression cases).
+
+Gate after M11 (2026-12-02, `make gate` + 2000 cases per fuzz set, seed 8,
++ 500 with `--thread 4` for m2 m3 m5 m8fragpair m10merge m11profile,
+seed 9): BAliBASE 386/386 in every mode; 4 mismatches in 41,000 fuzz
+cases, all where upstream exits 1 and cmafft did not, all fixed:
+- `--large --maxiterate N` with `--keeplength`/`--mapout` and `--add` or
+  `--addprofile`: the script refuses refinement with `--large` before the
+  keeplength branch sets `iterate=0`; cmafft zeroed it first and so never
+  refused.  The `--large` checks now come before the add handling;
+- `--gep 1.0 --globalpair --unalignlevel 0 --maxiterate 2` on DNA: tbfast
+  merges without gaps and leaves rows of unequal length (identical
+  output with `--maxiterate 0`); dvtditr then exits 1 ("Input pre-aligned
+  data").  cmafft checks this before the refinement's distances;
+- `--addprofile` with G-INS-i and `--gep 1.0` (twice): dvtditr's
+  `fixed_musclesupg_double_treeout` builds a Newick string per cluster and
+  sets `tree[jm] = NULL` when jm is merged away; a stale merge (no
+  distance below 999.9, see the M10 gate) naming such a cluster crashes in
+  `strlen`.  cmafft overflowed its member lists instead (heap corruption,
+  abort).  `guide_tree_cluster()` takes a `treestr` flag for the
+  `*_treeout` variants (dvtditr and addsingle always, tbfast/disttbfast
+  with `-t`, i.e. `--treeout` or `--retree 0`) and returns -1 there.
+  Checked by hand on the stale-tree inputs with `--treeout`/`--retree 0`
+  in 9 modes (54 runs, exit status, output and tree identical).
+3 regression cases added (135 total).  Reruns after the fixes (2000
+each, seed 8): m10unalign, m11profile, m11profilepair, m8treeout,
+m10largeadd, m4add, m8mapout, m3, m8addpair, m4frag, m4auto all identical;
+500 with `--thread 4` for m11profile and m3 identical; ASan+UBSan clean on
+the gep/addprofile corpus cases.
 
 ### Lessons for M2+
 

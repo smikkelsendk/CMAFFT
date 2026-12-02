@@ -660,6 +660,23 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 		o->usenaivepairscore = "-Z";
 	}
 
+	/* the script checks --large (treeext) before --keeplength/--mapout and
+	 * the fragment options zero iterate */
+	if( o->memsavetree )   /* treeext="memsavetree" */
+	{
+		if( strcmp( o->distance, "ktuples" ) )
+			unsupported( "--large/--memsavetree with --localpair/--globalpair/--genafpair/--parttree" );
+		if( o->iterate > 0 )
+			die( "Iterative refinment is not supported for --large or --memsavetree\n" );
+		if( o->fragment != 0 )
+			die( "--addfragments, --addfull or --addlong is not yet supported for --large or --memsavetree\n"
+			     "Use --add newsequences --memsavetree\n"
+			     "Or, --addfragments (long, full) newsequences, without --memsavetree\n" );
+		if( o->mergetable )
+			die( "--merge is not yet supported for --large or --memsavetree\n"
+			     "Use --merge without --memsavetree\n" );
+	}
+
 	if( o->nadd > 0 && o->fragment != 0 )
 	{
 		/* addarg="-K -I $nadd" (+ " -g -0.01" for --addfragments); cycle=1; iterate=0 */
@@ -684,20 +701,6 @@ static void settle_options( options *o, const char *input, size_t len, int nseq 
 	if( o->treeout && !strcmp( o->distance, "parttree" ) ) unsupported( "--treeout with --parttree" );
 	if( o->treeout && o->fragment != 0 ) unsupported( "--treeout with --addfragments/--addlong/--addfull" );
 
-	if( o->memsavetree )   /* treeext="memsavetree" */
-	{
-		if( strcmp( o->distance, "ktuples" ) )
-			unsupported( "--large/--memsavetree with --localpair/--globalpair/--genafpair/--parttree" );
-		if( o->iterate > 0 )
-			die( "Iterative refinment is not supported for --large or --memsavetree\n" );
-		if( o->fragment != 0 )
-			die( "--addfragments, --addfull or --addlong is not yet supported for --large or --memsavetree\n"
-			     "Use --add newsequences --memsavetree\n"
-			     "Or, --addfragments (long, full) newsequences, without --memsavetree\n" );
-		if( o->mergetable )
-			die( "--merge is not yet supported for --large or --memsavetree\n"
-			     "Use --merge without --memsavetree\n" );
-	}
 }
 
 /* ------------------------------------------------------------------------ */
@@ -984,6 +987,15 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 		if( hat2 ) halfmtx_free( hat2, nseq );
 		return;
 	}
+
+	/* dvtditr refuses rows of unequal length, which tbfast leaves when a gap
+	 * extension so large that nothing is worth aligning (--gep 1.0 on DNA)
+	 * makes it merge without gaps.  Checked before the distances, which
+	 * assume equal lengths; upstream's dndpre runs first but the result is
+	 * the same exit 1. */
+	for( i=1; i<nseq; i++ )
+		if( strlen( (*aln)[i] ) != strlen( (*aln)[0] ) )
+			die( "Input pre-aligned data" );
 
 	if( ktuples )
 	{

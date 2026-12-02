@@ -61,7 +61,7 @@ static int setnearest( bchain *acpt, double **eff, const char *freed, double *mi
 	return 0;
 }
 
-int guide_tree_cluster( int nseq, double **eff, double sueff, int efffree, guide_step *steps )
+int guide_tree_cluster( int nseq, double **eff, double sueff, int efffree, int treestr, guide_step *steps )
 {
 	int rc = 0, i, k, im = -1, jm = -1, prevnode;
 	int miniim, maxiim, minijm, maxijm;
@@ -72,6 +72,7 @@ int guide_tree_cluster( int nseq, double **eff, double sueff, int efffree, guide
 	int *nearest = xcalloc( nseq, sizeof( int ) );
 	bchain *ac = xcalloc( nseq, sizeof( bchain ) );
 	char *freed = efffree ? xcalloc( nseq, 1 ) : NULL;
+	char *gone = xcalloc( nseq, 1 );   /* merged away (tree[jm] = NULL upstream) */
 	bchain *a;
 
 	for( i=0; i<nseq; i++ )
@@ -114,6 +115,7 @@ int guide_tree_cluster( int nseq, double **eff, double sueff, int efffree, guide
 		{
 			i = jm; jm = im; im = i;
 		}
+		if( treestr && ( gone[im] || gone[jm] ) ) { rc = -1; break; }
 
 		/* side 0 */
 		prevnode = hist[im];
@@ -185,6 +187,7 @@ int guide_tree_cluster( int nseq, double **eff, double sueff, int efffree, guide
 		ac[jm].prev->next = ac[jm].next;
 		if( ac[jm].next != NULL ) ac[jm].next->prev = ac[jm].prev;
 		if( freed ) freed[jm] = 1;   /* free( eff[jm] ); eff[jm] = NULL; */
+		gone[jm] = 1;
 
 		for( a=ac; a!=NULL; a=a->next )
 		{
@@ -207,6 +210,7 @@ out:
 	free( nearest );
 	free( ac );
 	free( freed );
+	free( gone );
 	return rc;
 }
 

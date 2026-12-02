@@ -434,7 +434,7 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	}
 	else
 	{
-		if( guide_tree_cluster( nseq, dist, o->sueff, 1, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
+		if( guide_tree_cluster( nseq, dist, o->sueff, 1, o->newick || o->noalign, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
 	}
 	fprintf( stderr, "\ndone.\n\n" );
 	halfmtx_free( dist, nseq );

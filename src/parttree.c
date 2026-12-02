@@ -772,7 +772,7 @@ static int splitseq( pt_ctx *c, pt_scores *scores, int nin, int uniform, int qin
 		steps = xcalloc( nyuko - 1, sizeof( guide_step ) );
 		if( nyuko > 2 )
 			{
-				if( guide_tree_cluster( nyuko, pickmtx, c->o->sueff, 1, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
+				if( guide_tree_cluster( nyuko, pickmtx, c->o->sueff, 1, 0, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
 			}
 		else
 		{
