@@ -607,7 +607,22 @@ Refinement alone on BB30013 (86 x 656), time / whole-run peak:
 
 Whole run with `--thread 16`, threadit 8 -> 4: L-INS-i 4.0 s / 381 MiB ->
 4.1 s / 225; FFT-NS-i 2.5 / 355 -> 3.5 / 206; G-INS-i 3.2 / 330 -> 3.3 /
-188; E-INS-i 4.6 / 352 -> 4.7 / 216.  The rest of the peak is now the
+188; E-INS-i 4.6 / 352 -> 4.7 / 216.
+
+2026-12-02: FFT-NS-i / NW-NS-i default back to min(N, 8) for alignments
+up to 2000 columns (`refine_threads()` in cli.c; L/G/E-INS-i stay at 4).
+`--thread 16`, 4 -> 8 refinement threads, whole run (aligned length):
+
+| input | FFT-NS-i | NW-NS-i |
+|---|---|---|
+| BB30003 (975) | 3.1 s / 122 MiB -> 2.2 / 239 | 3.1 / 62 -> 2.2 / 104 |
+| BB30013 (1656) | 3.4 / 192 -> 2.5 / 344 | 2.3 / 126 -> 1.7 / 214 |
+| BB40047 (4989) | 3.9 / 477 -> 3.1 / 883 | 5.1 / 459 -> 4.2 / 842 |
+| BB40049 (5789) | 23.0 / 1045 -> 17.7 / 1932 | 22.2 / 980 -> 16.7 / 1779 |
+| BB40023 (8123) | 2.7 / 715 -> 2.4 / 1481 | 2.6 / 927 -> 2.4 / 1880 |
+
+Short alignments gain ~28% for 40-150 MiB; long ones 8-25% for nearly
+double the peak, so those keep 4.  Output identical in all ten pairs.  The rest of the peak is now the
 pairwise stage (L-INS-1 on 16 threads: 173 MiB, ~9 MiB per thread) and
 the per-thread arenas.  The BAliBASE timing tables above are with 8.
 

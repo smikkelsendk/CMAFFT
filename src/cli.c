@@ -486,12 +486,8 @@ static void parse_options( options *o, int argc, char **argv )
 
 	if( !o->opdistspecified ) o->gopdist = o->gop;
 	if( o->numthreadstb < 0 ) o->numthreadstb = o->numthreads < 16 ? o->numthreads : 16;
-	/* refinement: upstream's script uses min(N, 8); cmafft uses min(N, 4).
-	 * Each refinement thread holds an alignment copy plus L x L DP
-	 * matrices, and past 4 most speculative trials are cancelled
-	 * (BB30013 L-INS-i: refinement 3.5 s / 191 MiB peak at 4 threads,
-	 * 3.4 s / 346 MiB at 8).  The thread count never changes the output. */
-	if( o->numthreadsit < 0 ) o->numthreadsit = o->numthreads < 4 ? o->numthreads : 4;
+	/* refinement threads (--threadit): chosen in iterative_refinement(),
+	 * once --auto has picked the strategy */
 
 	/* aof=`awk "BEGIN{print 0.0 + \"$similarityoffset\" + $aof}"`, same for laof, pgaof */
 	{
@@ -938,6 +934,22 @@ static void dvtditr_args_to_opts( const argvec *av, scoring_opts *so, refine_opt
 	}
 }
 
+/* --threadit default: upstream's script uses min(N, 8).  Each refinement
+ * thread holds an alignment copy plus L x L DP matrices.  With the pair
+ * strategies (L/G/E-INS-i) threads past 4 are mostly cancelled speculative
+ * trials (BB30013 L-INS-i: refinement 3.5 s / 191 MiB peak at 4, 3.4 s /
+ * 346 MiB at 8): cap 4.  FFT-NS-i / NW-NS-i gain ~28% from 8 on alignments
+ * up to ~2000 columns for 40-150 MiB more (BB30003, BB30013); longer ones
+ * gain 8-25% but nearly double the peak (BB40049, 5789 columns: 23.0 s /
+ * 1045 MiB -> 17.7 s / 1932 MiB): cap 8 only up to 2000 columns.  The
+ * thread count never changes the output. */
+static int refine_threads( const options *o, int alnlen )
+{
+	int cap = !strcmp( o->distance, "ktuples" ) && alnlen <= 2000 ? 8 : 4;
+	if( o->numthreadsit >= 0 ) return o->numthreadsit;
+	return o->numthreads < cap ? o->numthreads : cap;
+}
+
 /* dndpre -y $distformat $seqtype $model -M 2 -C $numthreads
  * dvtditr -W $minimumweight $bunkatsuopt -E $fixthreshold -s $unalignlevel
  *   $legacygapopt $mergearg $outnum -C $numthreadsit -t $randomseed $rnaoptit
@@ -996,7 +1008,7 @@ static void iterative_refinement( const options *o, char seqtype, int nseq, char
 	snprintf( buf, sizeof buf, "-E 0.0 -s %s", o->unalignlevel );
 	av_words( &av, buf );
 	av_words( &av, o->legacygapopt );
-	snprintf( buf, sizeof buf, "-C %d -t 0 -F", o->numthreadsit );
+	snprintf( buf, sizeof buf, "-C %d -t 0 -F", refine_threads( o, (int)strlen( (*aln)[0] ) ) );
 	av_words( &av, buf );
 	if( !ktuples )
 	{

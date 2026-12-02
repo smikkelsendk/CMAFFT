@@ -306,7 +306,8 @@ after M11.
   `--memsave`, `--text`, `--weighti`, ...); likely use: `--seed` > the
   rest;
 - memory with many threads: refinement capped at 4 threads by default
-  (`--threadit`, upstream min(N, 8)); the pairwise stage still grows
+  (`--threadit`, upstream min(N, 8)), except FFT-NS-i/NW-NS-i on
+  alignments up to 2000 columns (8; see PLAN "M9 result"); the pairwise stage still grows
   ~9 MiB per thread; a memory-aware `--memsave`-like thread policy was
   discussed but not decided;
 - `sp_intergroup_score` (~10% of x-INS-i/FFT-NS-i refinement) and
