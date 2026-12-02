@@ -1,9 +1,9 @@
-First release of cmafft: a single-executable drop-in replacement for
+First release of CMAFFT: a single-executable drop-in replacement for
 [MAFFT](https://mafft.cbrc.jp/alignment/software/) 7.526 whose output is
 byte-for-byte identical to MAFFT's (run on Linux), for every supported
 option and every `--thread` count.
 
-cmafft is an independent port, not an official MAFFT release. Please cite
+CMAFFT is an independent port, not an official MAFFT release. Please cite
 MAFFT (Katoh & Standley 2013, *Mol. Biol. Evol.* 30:772-780) for the
 algorithms.
 

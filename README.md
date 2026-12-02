@@ -1,24 +1,25 @@
-# cmafft
+# CMAFFT
 
 A drop-in replacement for the [MAFFT](https://mafft.cbrc.jp/alignment/software/)
 multiple sequence aligner (version 7.526): the same command-line options and
-**byte-for-byte the same output**, as a single C program.
+**byte-for-byte the same output**, as a single C program. The command is
+`cmafft`.
 
-cmafft is an independent port. It is not an official MAFFT release and is not
+CMAFFT is an independent port. It is not an official MAFFT release and is not
 endorsed by MAFFT's author; please cite MAFFT (Katoh & Standley 2013, *Mol.
 Biol. Evol.* 30:772-780) for the algorithms.
 
 ## Why
 
 - **One executable.** MAFFT is a shell script driving about a dozen helper
-  programs that talk through temporary files. cmafft is one binary with no
+  programs that talk through temporary files. CMAFFT is one binary with no
   script, no helpers, no temp files and no installation step: copy it and run.
 - **Native Windows build.** A static `cmafft.exe` that runs from `cmd` or
   PowerShell: no Cygwin, MSYS2 or WSL needed.
 - **Same results as MAFFT.** For every supported option the output is
   identical, byte for byte, to MAFFT 7.526 on Linux (checked on the BAliBASE 3
   benchmark in 7 modes and on tens of thousands of random cases; see
-  [Testing](#testing)), on every platform cmafft builds on.
+  [Testing](#testing)), on every platform CMAFFT builds on.
 - **Faster, and deterministic with threads.** With `--thread N` the expensive
   stages run in parallel and the output is still identical to the
   single-threaded result, for every N. (MAFFT's own threaded iterative
@@ -31,7 +32,7 @@ way (single-threaded). All outputs identical.
 
 BAliBASE 3, the 24 inputs with at least 80 sequences, total time:
 
-| mode | MAFFT | cmafft, 1 thread | cmafft, 16 threads |
+| mode | MAFFT | CMAFFT, 1 thread | CMAFFT, 16 threads |
 |---|---|---|---|
 | `--auto` (L-INS-i here) | 146.5 s | 92.2 s (1.6x) | 21.7 s (6.8x) |
 | FFT-NS-2 (default) | 8.7 s | 2.5 s (3.5x) | 1.5 s (5.7x) |
@@ -43,7 +44,7 @@ BAliBASE 3, the 24 inputs with at least 80 sequences, total time:
 
 Larger inputs (HomFam families and others):
 
-| input | MAFFT | cmafft, 1 thread | cmafft, 16 threads |
+| input | MAFFT | CMAFFT, 1 thread | CMAFFT, 16 threads |
 |---|---|---|---|
 | FFT-NS-2, 9 HomFam families (93-13,277 sequences) | 77.6 s | 40.5 s (1.9x) | 6.4 s (12x) |
 | `--auto`, HomFam rrm (27,610 sequences) | 225 s | 92 s (2.4x) | 12 s (19x) |
@@ -97,7 +98,7 @@ cmafft --help
 MAFFT's shortcut commands are not separate programs; use the options they
 stand for:
 
-| MAFFT | cmafft |
+| MAFFT | CMAFFT |
 |---|---|
 | `linsi` | `--localpair --maxiterate 1000` |
 | `ginsi` | `--globalpair --maxiterate 1000` |
@@ -106,7 +107,7 @@ stand for:
 | `fftns` | (no options) |
 | `nwns` / `nwnsi` | `--nofft` / `--nofft --maxiterate 2` |
 
-`--thread -1` uses all cores; without `--thread`, cmafft runs on one thread,
+`--thread -1` uses all cores; without `--thread`, CMAFFT runs on one thread,
 as MAFFT does.
 
 ### Supported
@@ -122,7 +123,7 @@ sequences (`--add`, `--addfragments`, `--addlong`, `--addfull`,
 
 ### Not supported
 
-cmafft refuses these with an error rather than guessing:
+CMAFFT refuses these with an error rather than guessing:
 `--seed`, `--fastaparttree`, `--memsave`, `--text`, `--weighti`,
 `--addtotop`/`--addtoroot`, `--compactmapout`, `--10merpair` with fragments,
 `--large` with the pair options or `--parttree`, `--treeout` with
@@ -132,7 +133,7 @@ ASH/BLAST/FASTA/LAST-based options.
 
 ## Testing
 
-Upstream MAFFT 7.526 is the oracle. Every test compares cmafft's output
+Upstream MAFFT 7.526 is the oracle. Every test compares CMAFFT's output
 with MAFFT's, byte for byte.
 
 ```sh
@@ -158,7 +159,7 @@ cases with diffs.
 
 ### Other platforms
 
-The output should equal MAFFT's on Linux everywhere: cmafft carries its own
+The output should equal MAFFT's on Linux everywhere: CMAFFT carries its own
 copies of glibc's `qsort` order and `rand()`. (MAFFT itself built on macOS
 or Windows can give different results, because those C libraries sort ties
 differently.) CI builds and runs the corpus on Linux
@@ -180,6 +181,6 @@ Design notes and the porting log are in [docs/PLAN.md](docs/PLAN.md).
 
 ## License
 
-BSD 3-Clause; see [LICENSE](LICENSE). cmafft is derived from MAFFT,
+BSD 3-Clause; see [LICENSE](LICENSE). CMAFFT is derived from MAFFT,
 Copyright (c) 2009 Kazutaka Katoh, distributed under the BSD license
 included in the same file.

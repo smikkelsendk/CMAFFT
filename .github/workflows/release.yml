@@ -99,5 +99,5 @@ jobs:
         run: |
           v=${GITHUB_REF_NAME#v}
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "cmafft $GITHUB_REF_NAME (MAFFT ${v%%-*})" \
+            --title "CMAFFT $GITHUB_REF_NAME (MAFFT ${v%%-*})" \
             --notes-file .github/release-notes.md
