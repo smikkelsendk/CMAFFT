@@ -419,7 +419,6 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	eff = xcalloc( nseq, sizeof( double ) );
 
 	fprintf( stderr, "Constructing a UPGMA tree ... " );
-	if( getenv("DBGD") ) { int a,b; for(a=0;a<nseq;a++){for(b=a+1;b<nseq;b++) fprintf(stderr," %g",dist[a][b-a]); fprintf(stderr,"\n");} }
 	if( o->merge )
 	{
 		if( guide_tree_cluster_constrained( nseq, dist, o->sueff, o->merge->n, o->merge->groups, steps ) )

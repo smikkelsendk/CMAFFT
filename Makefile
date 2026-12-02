@@ -6,9 +6,19 @@ SHELL   = /bin/bash
 
 CC      ?= gcc
 CFLAGS  ?= -O3
-MODULES = cli parallel seqio alphabet direction add merge scoring matrices kmer tree halfmtx spscore progressive dpalign fftalign msalign refine localhom pairwise tbfast addsingle parttree
+MODULES = cli parallel sort seqio alphabet direction add merge scoring matrices kmer tree halfmtx spscore progressive dpalign fftalign msalign refine localhom pairwise tbfast addsingle parttree
 MYCFLAGS = -std=gnu99 -ffp-contract=off -Wall -Wextra $(CFLAGS)
 LDLIBS  = -lm -lpthread
+
+# Windows (MinGW-w64, UCRT runtime): C99 printf/scanf (correctly rounded,
+# as glibc; the constraint and distance tables round-trip through text),
+# a static binary, and Linux's 8 MiB main-thread stack.
+WINFLAGS = -D__USE_MINGW_ANSI_STDIO=1
+WINLDFLAGS = -static -Wl,--stack,8388608
+ifeq ($(OS),Windows_NT)
+MYCFLAGS += $(WINFLAGS)
+LDFLAGS += $(WINLDFLAGS)
+endif
 
 BUILD   = build
 SRC     = $(MODULES:%=src/%.c)
@@ -22,6 +32,14 @@ $(BUILD)/cmafft: $(OBJ)
 $(BUILD)/obj/%.o: src/%.c src/*.h
 	@mkdir -p $(dir $@)
 	$(CC) $(MYCFLAGS) -c -o $@ $<
+
+# cross-build for Windows from Linux (Fedora: ucrt64-gcc; MSYS2 UCRT64
+# natively: plain `make`)
+WINCC ?= x86_64-w64-mingw32ucrt-gcc
+windows: $(BUILD)/win/cmafft.exe
+$(BUILD)/win/cmafft.exe: $(SRC) src/*.h
+	@mkdir -p $(dir $@)
+	$(WINCC) $(MYCFLAGS) $(WINFLAGS) -o $@ $(SRC) $(WINLDFLAGS) $(LDLIBS)
 
 test: $(BUILD)/cmafft
 	tests/run_tests.sh -k "$$(cat tests/supported_cases)" $(BUILD)/cmafft
@@ -67,7 +85,7 @@ unit: $(UNIT)
 # only cmafft runs after the first time; cases over QUICKMAX residues are
 # skipped, the long tail of big refinement cases), one set threaded.  Narrow it to
 # the feature at hand, e.g.  make quick QUICKSETS=m4add QUICKK=add
-QUICKSETS ?= m1 m2 m3 m4add m4frag m4dir m4any m4auto m5 m8large m8retree m8treeout m8aamatrix m8addpair m8fragpair m8mapout m10merge m10largeadd m10unalign
+QUICKSETS ?= m1 m2 m3 m4add m4frag m4dir m4any m4auto m5 m8large m8retree m8treeout m8aamatrix m8addpair m8fragpair m8mapout m10merge m10largeadd m10unalign m11profile m11profilepair
 QUICKN ?= 30
 QUICKK ?= .
 QUICKMAX ?= 20000
@@ -97,4 +115,4 @@ realcheck: $(BUILD)/cmafft
 clean:
 	rm -rf $(BUILD)/obj $(BUILD)/cmafft
 
-.PHONY: all test test-all unit quick gate check realcheck clean
+.PHONY: all windows test test-all unit quick gate check realcheck clean

@@ -51,3 +51,42 @@ make check      # regression + unit + random comparisons of every option set
 make gate       # check + realcheck: run once per set of features
 build/cmafft --clustalout input.fa > out.aln
 ```
+
+## Other platforms
+
+cmafft is plain C99 plus pthreads.  On x86-64 Linux it uses a few x86
+instructions (SSE2, an AVX2 clone of one kernel, inline `maxsd`/`cmov`);
+everywhere else the same code falls back to plain C (about 4% slower,
+identical output).  The output is meant to equal upstream MAFFT **on Linux**
+on every platform: cmafft carries its own copy of glibc's `qsort` order and
+`rand()`, and needs a correctly rounded `printf`/`strtod`.  (Upstream
+built on macOS or Windows is no reference: its own sort and printf differ.)
+
+- **macOS** (Apple Silicon or Intel): Xcode command line tools, then `make`.
+- **Linux on ARM**: `make`.  Keep `-ffp-contract=off` (in the Makefile):
+  GCC fuses multiply-adds on ARM by default, which changes results.
+- **Windows**: MSYS2, UCRT64 shell:
+  `pacman -S make bc python mingw-w64-ucrt-x86_64-gcc`, then `make`
+  (builds `build/cmafft.exe`: static, UCRT, C99 stdio, LF output).  Or
+  cross-build on Linux: `make windows` (Fedora: `ucrt64-gcc`).  Use the
+  UCRT toolchain, not the old MSVCRT one, and clone with line ends kept as
+  they are (`.gitattributes` does this for the test files).
+
+### Checking a platform
+
+On Linux, with the oracle (`ref/bin/mafft`):
+
+```sh
+tools/portcheck.sh pack      # -> build/portpack.tar.gz (upstream's outputs)
+```
+
+Copy the checkout (or `git clone` + the pack into `build/`) to the other
+machine and run there:
+
+```sh
+tools/portcheck.sh check     # make, regression corpus, 2100 fuzz cases
+                             # (+ 500 with --thread 4) against the pack
+```
+
+It prints one line per set and ends with `PORTCHECK OK` or
+`PORTCHECK FAILED` (exit status 0 / 1).  No upstream build is needed there.

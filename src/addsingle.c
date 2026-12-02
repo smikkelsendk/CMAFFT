@@ -8,6 +8,7 @@
  *
  * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
  */
+#include "sort.h"
 #include "addsingle.h"
 
 #include <stdio.h>
@@ -856,7 +857,7 @@ static int dorealignment_tree( dp_workspace *ws, const scoring *sc, char alg, in
 		nmem[group[i]]++;
 		g2n[group[i]] = nearest[i];
 	}
-	for( i=0; i<ngroup; i++ ) qsort( mem[i], nmem[i], sizeof( char * ), lencomp );
+	for( i=0; i<ngroup; i++ ) glibc_qsort( mem[i], nmem[i], sizeof( char * ), lencomp );
 
 	for( i=0; i<ngroup; i++ )
 		for( j=1; j<nmem[i]; j++ )

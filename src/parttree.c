@@ -11,6 +11,7 @@
  *
  * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
  */
+#include "sort.h"
 #include "parttree.h"
 #include "dpalign.h"
 #include "pairwise.h"
@@ -578,7 +579,7 @@ static int splitseq( pt_ctx *c, pt_scores *scores, int nin, int uniform, int qin
 		free( table1 );
 	}
 
-	qsort( scores, nin, sizeof( pt_scores ), dcompare );
+	glibc_qsort( scores, nin, sizeof( pt_scores ), dcompare );
 
 	maxdist = scores[nin-1].score;
 	if( c->o->fromaln && identical( c, scores, scores + nin - 1 ) )
@@ -621,7 +622,7 @@ static int splitseq( pt_ctx *c, pt_scores *scores, int nin, int uniform, int qin
 			picks[npick++] = picktmp;
 	}
 
-	qsort( picks, npick, sizeof( int ), intcompare );
+	glibc_qsort( picks, npick, sizeof( int ), intcompare );
 
 	numin = xcalloc( npick, sizeof( int ) );
 	tsukau = xcalloc( npick, sizeof( int ) );
@@ -832,8 +833,8 @@ static int splitseq( pt_ctx *c, pt_scores *scores, int nin, int uniform, int qin
 					*mptr = -1;
 					n[s] = (int)( mptr - mem[s] );
 				}
-				qsort( c->mem1, n[0], sizeof( int ), intcompare );
-				qsort( c->mem2, n[1], sizeof( int ), intcompare );
+				glibc_qsort( c->mem1, n[0], sizeof( int ), intcompare );
+				glibc_qsort( c->mem2, n[1], sizeof( int ), intcompare );
 
 				if( val )
 				{
@@ -1041,7 +1042,7 @@ int parttree_run( const parttree_opts *o, const scoring *sc, int njob, char **na
 				paramem[npara] = -1;
 				if( npara > 1 && c.classsize > 2 )
 				{
-					qsort( paramem, npara, sizeof( int ), intcompare );
+					glibc_qsort( paramem, npara, sizeof( int ), intcompare );
 					alignparaphiles( &c, npara, paramem );
 				}
 				free( paramem ); paramem = NULL; npara = 0;

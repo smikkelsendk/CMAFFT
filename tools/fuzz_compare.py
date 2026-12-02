@@ -24,11 +24,15 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, "ref", "bin", "mafft")
 NEW = os.environ.get("CMAFFT", os.path.join(ROOT, "build", "cmafft"))
+if not os.path.exists(NEW) and os.path.exists(NEW + ".exe"):   # Windows
+    NEW += ".exe"
 OUT = os.environ.get("FUZZ_OUT", os.path.join(ROOT, "build", "fuzz"))
 CACHE = os.path.join(ROOT, "build", "fuzz_cache")
 TIMEOUT = 600
 NEW_EXTRA = []   # --thread N for cmafft only
 USE_CACHE = [True]
+CACHE_ONLY = [False]   # --cache-only: never run the oracle (other platforms)
+PACK = [None]          # --pack FILE: append the cache stems used, one per line
 MAX_SIZE = [0]   # --max-size: skip cases with more residues than this
 
 AA = "ARNDCQEGHILKMFPSTWYV"
@@ -380,15 +384,35 @@ def ref_run(opts, text, addtext, cmd):
     """The oracle's (status, stdout), cached on disk."""
     if not USE_CACHE[0]:
         return run(cmd)
-    h = hashlib.sha1(repr(opts).encode() + b"\0" + text.encode() + b"\0" + addtext.encode())
-    stem = os.path.join(CACHE, h.hexdigest())
-    try:
-        with open(stem + ".rc") as f:
-            rc = f.read().strip()
-        with open(stem + ".out", "rb") as f:
-            return (rc if rc == "timeout" else int(rc)), f.read()
-    except FileNotFoundError:
-        pass
+    def key(o):
+        h = hashlib.sha1(repr(o).encode() + b"\0" + text.encode() + b"\0" + addtext.encode())
+        return os.path.join(CACHE, h.hexdigest())
+    # the key does not depend on where the checkout is (add/merge/matrix file paths)
+    def portable(a):
+        for prefix, tag in ((OUT, "@OUT@"), (ROOT, "@ROOT@")):
+            if a.startswith(prefix + os.sep):
+                return tag + a[len(prefix):].replace(os.sep, "/")
+        return a
+    stem = key([portable(a) for a in opts])
+    for s in (stem, key(opts)):   # key(opts): entries from before the change
+        try:
+            with open(s + ".rc") as f:
+                rc = f.read().strip()
+            with open(s + ".out", "rb") as f:
+                res = (rc if rc == "timeout" else int(rc)), f.read()
+        except FileNotFoundError:
+            continue
+        if s != stem:
+            for ext in (".rc", ".out"):
+                with open(s + ext, "rb") as f, open(stem + ext + ".tmp", "wb") as g:
+                    g.write(f.read())
+                os.replace(stem + ext + ".tmp", stem + ext)
+        if PACK[0]:
+            with open(PACK[0], "a") as f:
+                f.write(os.path.basename(stem) + "\n")
+        return res
+    if CACHE_ONLY[0]:
+        return "nocache", b""
     rc, out = run(cmd)
     os.makedirs(CACHE, exist_ok=True)
     with open(stem + ".out.tmp", "wb") as f:
@@ -397,6 +421,9 @@ def ref_run(opts, text, addtext, cmd):
     with open(stem + ".rc.tmp", "w") as f:
         f.write(str(rc))
     os.replace(stem + ".rc.tmp", stem + ".rc")
+    if PACK[0]:
+        with open(PACK[0], "a") as f:
+            f.write(os.path.basename(stem) + "\n")
     return rc, out
 
 
@@ -441,11 +468,11 @@ def one(case):
     with open(path, "w") as f:
         f.write(text)
     ref = ref_run(opts, text, addtext, [REF] + opts + [path])
-    if ref[0] == "timeout":  # the oracle is too slow on this one; skip it
+    if ref[0] in ("timeout", "nocache"):  # too slow for the oracle / not in the cache
         os.remove(path)
         if extra:
             os.remove(extra[1])
-        return idx, True, opts, path, "timeout", None
+        return idx, True, opts, path, ref[0], None
     new = run([NEW] + NEW_EXTRA + opts + [path])
     ok = ref == new
     if ok:
@@ -463,20 +490,32 @@ def main():
     ap.add_argument("--options", default="m1", choices=sorted(OPTION_SETS))
     ap.add_argument("--thread", type=int, default=None)
     ap.add_argument("--no-cache", action="store_true", help="always run the oracle")
+    ap.add_argument("--cache-only", action="store_true",
+                    help="never run the oracle; cases not in the cache are skipped (other platforms)")
+    ap.add_argument("--pack", default=None, help="append the cache entries used to this file")
+    ap.add_argument("--cache", default=None, help="the oracle cache directory (default build/fuzz_cache)")
     ap.add_argument("--max-size", type=int, default=0,
                     help="skip cases with more residues than this (quick runs)")
     a = ap.parse_args()
     USE_CACHE[0] = not a.no_cache
     MAX_SIZE[0] = a.max_size
+    CACHE_ONLY[0] = a.cache_only
+    if a.cache:
+        global CACHE
+        CACHE = a.cache
+    PACK[0] = a.pack
     if a.thread is not None:
         NEW_EXTRA[:] = ["--thread", str(a.thread)]
     os.makedirs(OUT, exist_ok=True)
     cases = [(i, a.s * 1000003 + i, a.options) for i in range(a.n)]
-    fails = skipped = big = 0
+    fails = skipped = big = nocache = 0
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
         for idx, ok, opts, path, rrc, nrc in ex.map(one, cases):
             if rrc == "big":
                 big += 1
+                continue
+            if rrc == "nocache":
+                nocache += 1
                 continue
             if rrc == "timeout":
                 skipped += 1
@@ -484,10 +523,11 @@ def main():
             if not ok:
                 fails += 1
                 print(f"DIFF case {idx}: {' '.join(opts)} {path} (rc ref {rrc}, new {nrc})")
-    n = a.n - big
+    n = a.n - big - nocache
     print(f"{n - fails - skipped}/{n - skipped} identical" + (f" ({skipped} skipped)" if skipped else "")
-          + (f" ({big} over --max-size)" if big else ""))
-    sys.exit(1 if fails else 0)
+          + (f" ({big} over --max-size)" if big else "")
+          + (f" ({nocache} not in the cache)" if nocache else ""))
+    sys.exit(1 if fails or (CACHE_ONLY[0] and nocache) else 0)
 
 
 if __name__ == "__main__":

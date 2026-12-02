@@ -299,6 +299,26 @@ M11 (user, 2026-12-02): `--addprofile` ✅ (see "M11 result" in PLAN.md;
 `make quick` + 3300 fuzz cases, not a full gate).  Nothing is decided
 after M11.
 
+## Platforms (2026-12-02)
+
+Target: the output equals upstream **on Linux x86-64** on every platform
+(upstream built elsewhere differs itself).  What that took:
+- `glibc_qsort()` (src/sort.c): glibc's top-down merge sort; parttree,
+  direction and addsingle sort with ties / inconsistent comparators, and
+  Windows' qsort made `parttree_p_large` differ;
+- Windows: UCRT + `__USE_MINGW_ANSI_STDIO=1` (hat2/hat3 text round trips
+  need correctly rounded printf/scanf), binary stdout, `NUL`, no
+  `open_memstream`, `GetActiveProcessorCount`, 8 MiB stack (`make windows`
+  cross-builds with Fedora's ucrt64-gcc; wine runs it);
+- worker threads get 8 MiB stacks everywhere (macOS default 512 KiB);
+- `target_clones` only on ELF (needs ifunc).
+Verified: Windows binary under wine: corpus 132/132, all 21 fuzz sets
+(100 each, seed 61) + 2 threaded identical; generic (no x86 asm/SIMD) and
+`-funsigned-char` builds 132/132 + fuzz.  `tools/portcheck.sh pack` (Linux)
+/ `check` (other machine, no upstream needed, see README) for the user's
+Mac mini and Windows VM; not run there yet.  Remaining libm risk: `sin`
+(FFT tables) and `log10` (JTT/TM matrices) may differ in the last bit.
+
 ## Other candidates (not decided)
 
 - the remaining unsupported options listed under "State" (`--seed`,

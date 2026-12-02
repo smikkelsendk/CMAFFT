@@ -3,7 +3,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "parallel.h"
 
@@ -11,7 +15,11 @@ int par_nthreads( int nthreads )
 {
 	if( nthreads < 0 )
 	{
+#ifdef _WIN32
+		DWORD n = GetActiveProcessorCount( ALL_PROCESSOR_GROUPS );
+#else
 		long n = sysconf( _SC_NPROCESSORS_ONLN );
+#endif
 		return n > 1 ? (int)n : 1;
 	}
 	return nthreads > 1 ? nthreads : 1;
@@ -54,9 +62,16 @@ void par_run( int nthreads, void (*fn)( void *ctx, int tid ), void *ctx )
 		args[t].ctx = ctx;
 		args[t].tid = t;
 	}
-	/* the calling thread works as thread 0 */
-	for( t=1; t<nthreads; t++ )
-		if( pthread_create( th+t, NULL, run_main, args+t ) ) fatal_oom();
+	/* the calling thread works as thread 0.  Workers get Linux's default
+	 * 8 MiB stack on every platform (macOS gives secondary threads 512 KiB,
+	 * Windows 1 MiB), so deep recursion behaves the same everywhere. */
+	{
+		pthread_attr_t attr;
+		if( pthread_attr_init( &attr ) || pthread_attr_setstacksize( &attr, (size_t)8 << 20 ) ) fatal_oom();
+		for( t=1; t<nthreads; t++ )
+			if( pthread_create( th+t, &attr, run_main, args+t ) ) fatal_oom();
+		pthread_attr_destroy( &attr );
+	}
 	run_main( args );
 	for( t=1; t<nthreads; t++ ) pthread_join( th[t], NULL );
 	free( th );

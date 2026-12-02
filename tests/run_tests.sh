@@ -17,7 +17,7 @@ export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
 
-generate=0 jobs=$(nproc) filter=. verbose=0
+generate=0 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4) filter=. verbose=0
 while getopts "gj:k:v" o; do
 	case $o in
 	g) generate=1 ;;
@@ -34,6 +34,14 @@ if [ $generate = 1 ]; then outdir=$here/expected; else outdir=$here/out; fi
 mkdir -p "$outdir"
 export D=$here/data CMD=$cmd OUTDIR=$outdir
 
+# seconds with a fraction where date has %N (not BSD/macOS date)
+now() {
+	local t
+	t=$(date +%s.%N)
+	case $t in *N) date +%s ;; *) echo "$t" ;; esac
+}
+export -f now
+
 run_case() {
 	name=$1 args=$2
 	local D=$D priv=
@@ -45,11 +53,11 @@ run_case() {
 		priv=$OUTDIR/$name.data
 		rm -rf "$priv" && cp -r "$D" "$priv" && D=$priv ;;
 	esac
-	start=$(date +%s.%N)
+	start=$(now)
 	# Arguments come from our own cases.txt; eval expands $D.
 	eval "\"\$CMD\" $args" >"$OUTDIR/$name.out" 2>"$OUTDIR/$name.err" </dev/null
 	echo $? >"$OUTDIR/$name.rc"
-	end=$(date +%s.%N)
+	end=$(now)
 	echo "$end - $start" | bc >"$OUTDIR/$name.time"
 	if [ -n "$priv" ]; then
 		for t in "$priv"/*.tree "$priv"/*.map; do
@@ -60,8 +68,8 @@ run_case() {
 }
 export -f run_case
 
-grep -vE '^\s*(#|$)' "$here/cases.txt" |
-	sed -E 's/^\s*([^ |]+)\s*\|\s*(.*)$/\1\t\2/' |
+grep -vE '^[[:space:]]*(#|$)' "$here/cases.txt" |
+	sed -E 's/^[[:space:]]*([^ |]+)[[:space:]]*\|[[:space:]]*(.*)$/\1'"$(printf '\t')"'\2/' |
 	awk -F'\t' -v f="$filter" '$1 ~ f' >"$outdir/.cases"
 
 ncase=$(wc -l <"$outdir/.cases")

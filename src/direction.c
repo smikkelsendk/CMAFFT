@@ -8,6 +8,7 @@
  *
  * Derived from MAFFT (Copyright (c) 2009 Kazutaka Katoh, BSD license).
  */
+#include "sort.h"
 #include "direction.h"
 
 #include <stdio.h>
@@ -148,7 +149,7 @@ static void sort_contrast( int *order, const double *res, int n, int shift )
 	contrastarr *arr = xcalloc( n, sizeof *arr );
 	int i;
 	for( i=0; i<n; i++ ) { arr[i].pos = i; arr[i].dif = res[i]; }
-	qsort( arr, n, sizeof *arr, compfunc );
+	glibc_qsort( arr, n, sizeof *arr, compfunc );
 	for( i=0; i<n; i++ ) order[i] = arr[i].pos + shift;
 	free( arr );
 }

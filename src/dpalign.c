@@ -806,9 +806,10 @@ static int prof_rows( double **cpmx, int nalphabets, int len, int *rows )
 }
 
 #define MC_BLOCK 16
-/* An AVX2 clone (the same operations, no FMA: -ffp-contract=off).  Not in
- * sanitizer builds: the ifunc resolver runs before their runtime is up. */
-#if defined( __x86_64__ ) && defined( __GNUC__ ) && !defined( __SANITIZE_THREAD__ ) && !defined( __SANITIZE_ADDRESS__ )
+/* An AVX2 clone (the same operations, no FMA: -ffp-contract=off).  Needs
+ * ifunc, so ELF only (not Windows or macOS).  Not in sanitizer builds: the
+ * ifunc resolver runs before their runtime is up. */
+#if defined( __x86_64__ ) && defined( __GNUC__ ) && defined( __ELF__ ) && !defined( __SANITIZE_THREAD__ ) && !defined( __SANITIZE_ADDRESS__ )
 __attribute__(( target_clones( "avx2", "default" ) ))
 #endif
 static void match_calc( dp_workspace *ws, double (*dyn)[26], double *match,

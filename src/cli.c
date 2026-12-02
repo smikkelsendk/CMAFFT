@@ -12,6 +12,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#define NULL_DEVICE "NUL"
+#else
+#define NULL_DEVICE "/dev/null"
+#endif
 
 #include "seqio.h"
 #include "scoring.h"
@@ -1251,6 +1258,30 @@ static void addsingle_args_to_opts( const argvec *av, scoring_opts *so, addsingl
 	if( ao->fastathreshold < 0.0001 ) ao->constraint = 0;
 }
 
+/* A growing string written with printf formats (open_memstream is not
+ * available on Windows). */
+typedef struct { char *s; size_t len, cap; } strbuf;
+
+static void sb_printf( strbuf *b, const char *fmt, ... )
+{
+	va_list ap;
+	int n;
+	va_start( ap, fmt );
+	n = vsnprintf( NULL, 0, fmt, ap );
+	va_end( ap );
+	if( n < 0 ) die( "cmafft: output formatting failed" );
+	if( b->len + (size_t)n + 1 > b->cap )
+	{
+		b->cap = ( b->len + (size_t)n + 1 ) * 2;
+		b->s = realloc( b->s, b->cap );
+		if( !b->s ) die( "cmafft: out of memory" );
+	}
+	va_start( ap, fmt );
+	vsnprintf( b->s + b->len, (size_t)n + 1, fmt, ap );
+	va_end( ap );
+	b->len += (size_t)n;
+}
+
 /* reconstructdeletemap (--mapout): for each added sequence, every residue
  * of the sequence as the aligner read it (addbk: seq without gaps), its
  * position, and its column in the result, or '-' if --keeplength deleted
@@ -1258,12 +1289,9 @@ static void addsingle_args_to_opts( const argvec *av, scoring_opts *so, addsingl
  * (input order); deletelist: per added sequence.  Returns a malloc'd text. */
 static char *deletemap_text( int n, int nadd, char **names, char **seq, char **aln, add_gappos **deletelist )
 {
-	char *buf = NULL;
-	size_t size = 0;
-	FILE *fp = open_memstream( &buf, &size );
+	strbuf sb = { NULL, 0, 0 };
 	int i, j, p, len, gaplen;
 
-	if( !fp ) die( "cmafft: out of memory" );
 	for( i=0; i<nadd; i++ )
 	{
 		const char *s, *nameptr = names[n-nadd+i], *tmpptr;
@@ -1277,8 +1305,8 @@ static char *deletemap_text( int n, int nadd, char **names, char **seq, char **a
 		memset( gapped, 0, len + 1 );
 
 		if( ( tmpptr = strstr( nameptr, "_oe_" ) ) ) nameptr = tmpptr + 4;
-		fprintf( fp, ">%s\n", nameptr );
-		fprintf( fp, "# letter, position in the original sequence, position in the reference alignment\n" );
+		sb_printf( &sb, ">%s\n", nameptr );
+		sb_printf( &sb, "# letter, position in the original sequence, position in the reference alignment\n" );
 		for( j=0; ( p = deletelist[i][j].pos ) != -1; j++ )
 		{
 			gaplen = deletelist[i][j].len;
@@ -1288,18 +1316,18 @@ static char *deletemap_text( int n, int nadd, char **names, char **seq, char **a
 		{
 			while( realn[p] == '-' ) p++;
 			if( gapped[j] == '-' )
-				fprintf( fp, "%c, %d, -\n", addbk[j], j+1 );
+				sb_printf( &sb, "%c, %d, -\n", addbk[j], j+1 );
 			else
 			{
-				fprintf( fp, "%c, %d, %d\n", addbk[j], j+1, p+1 );
+				sb_printf( &sb, "%c, %d, %d\n", addbk[j], j+1, p+1 );
 				p++;
 			}
 		}
 		free( gapped );
 		free( addbk );
 	}
-	fclose( fp );
-	return buf;
+	if( !sb.s ) { sb.s = xmalloc( 1 ); sb.s[0] = 0; }
+	return sb.s;
 }
 
 /* --add*: the existing sequences must form an alignment (pairlocalalign()) */
@@ -1592,12 +1620,18 @@ int main( int argc, char **argv )
 	out_options oo;
 	add_gappos **deletelist = NULL;   /* _deletelist (--keeplength), for restoreu -Y */
 	char *deletemap = NULL;           /* _deletemap (--mapout) */
+
+#ifdef _WIN32
+	/* LF line ends, as upstream writes them; no CR LF translation */
+	_setmode( _fileno( stdin ), _O_BINARY );
+	_setmode( _fileno( stdout ), _O_BINARY );
+#endif
 	char *newick = NULL;              /* infile.tree (--treeout) */
 
 	parse_options( &o, argc, argv );
 	o.newick = &newick;
 
-	if( o.quiet && !freopen( "/dev/null", "w", stderr ) ) die( "cmafft: cannot silence stderr" );
+	if( o.quiet && !freopen( NULL_DEVICE, "w", stderr ) ) die( "cmafft: cannot silence stderr" );
 
 	if( o.addfile )
 	{
@@ -1851,7 +1885,7 @@ output:
 	oo.order = ( o.outorder_aligned && order ) ? order : NULL;
 
 	outfp = stdout;
-	if( o.outputfile && !( outfp = fopen( o.outputfile, "w" ) ) ) die( "cmafft: cannot write %s", o.outputfile );
+	if( o.outputfile && !( outfp = fopen( o.outputfile, "wb" ) ) ) die( "cmafft: cannot write %s", o.outputfile );
 	write_alignment( outfp, &aln, &oo );
 	if( outfp != stdout ) fclose( outfp );
 
@@ -1862,7 +1896,7 @@ output:
 		char *path = xmalloc( strlen( o.infile ) + 6 );
 		FILE *tf;
 		sprintf( path, "%s.tree", o.infile );
-		if( ( tf = fopen( path, "w" ) ) )
+		if( ( tf = fopen( path, "wb" ) ) )
 		{
 			fputs( newick, tf );
 			fclose( tf );
@@ -1884,7 +1918,7 @@ output:
 			sprintf( path, "%s.map", o.addfile );
 			dest = path;
 		}
-		if( dest[0] != '-' && ( mf = fopen( dest, "w" ) ) )
+		if( dest[0] != '-' && ( mf = fopen( dest, "wb" ) ) )
 		{
 			fputs( deletemap, mf );
 			fclose( mf );
