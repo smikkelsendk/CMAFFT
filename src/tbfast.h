@@ -31,6 +31,8 @@ typedef struct {
 	                           existing alignment of the others (serial merge) */
 	int keeplength;         /* -Y (--keeplength): drop the columns only the added
 	                           sequences have */
+	int addprofile;         /* with nadd: the added sequences are an alignment
+	                           merged as one group (--addprofile; -K clears it) */
 	const merge_table *merge; /* -H (--merge): sub-MSAs kept intact, or NULL */
 	double specificity;     /* -s (--unalignlevel): each merge scores with a matrix
 	                           lowered by its height in the tree (no profile cache) */

@@ -1,4 +1,4 @@
-# Handover note (2026-12-02, M10 done and gated: --merge, --large --add, --auto >= 200000, --unalignlevel/--allowshift)
+# Handover note (2026-12-02, M11 done: --addprofile; M10 gated)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -74,7 +74,7 @@ modes are out of scope. The user is fine with C (no C++).
 - Not yet supported (cli.c refuses with "not supported (yet)" or "unknown
   option"): `--fastaparttree`, `--memsave`, `--seed`, `--text`,
   `--weighti`, `--10merpair` with
-  fragments, `--addtotop/--addtoroot/--addprofile/--compactmapout`,
+  fragments, `--addtotop/--addtoroot/--compactmapout`,
   `--large` with the pair options or `--parttree` (also when `--auto`
   picks parttree on >= 200000 sequences),
   `--treeout` with `--parttree` or `--addfragments`.  Still
@@ -82,7 +82,7 @@ modes are out of scope. The user is fine with C (no C++).
   outside the merged groups), addsingle with `--localpair` or near the
   memsave switch, the steps of `direction` (each sees earlier reversals),
   the fast (non-accurate) `--adjustdirection`.
-- `make test-all` and `make test` both run all corpus cases (124 now)
+- `make test-all` and `make test` both run all corpus cases (132 now)
   (`tests/supported_cases` is the name regex).
 
 ## Local environment (not in git)
@@ -293,14 +293,18 @@ Gate passed 2026-12-02; it found 5 bugs (4 older than M10: tbfast's
 dynamic matrix on negative tree heights, guide trees from distances >= 999.9
 where upstream crashes, all-gap alignments with addsingle, `--retree 0`
 with `--anysymbol --keeplength --add`), all fixed; see "Gate" under
-"M10 result" in PLAN.md.  Nothing is decided after M10.
+"M10 result" in PLAN.md.
+
+M11 (user, 2026-12-02): `--addprofile` ✅ (see "M11 result" in PLAN.md;
+`make quick` + 3300 fuzz cases, not a full gate).  Nothing is decided
+after M11.
 
 ## Other candidates (not decided)
 
 - the remaining unsupported options listed under "State" (`--seed`,
-  `--addprofile`/`--addtotop`/`--addtoroot`, `--compactmapout`,
-  `--fastaparttree`, `--memsave`, `--text`, `--weighti`, ...);
-  likely use: `--addprofile` > `--seed` > the rest;
+  `--addtotop`/`--addtoroot`, `--compactmapout`, `--fastaparttree`,
+  `--memsave`, `--text`, `--weighti`, ...); likely use: `--seed` > the
+  rest;
 - memory with many threads: refinement capped at 4 threads by default
   (`--threadit`, upstream min(N, 8)); the pairwise stage still grows
   ~9 MiB per thread; a memory-aware `--memsave`-like thread policy was

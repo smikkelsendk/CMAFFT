@@ -156,3 +156,11 @@ gep_stale_tree_d      | --gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny1.fa
 gep_nomin_tree_d      | --gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny2.fa
 gep_freedrow_tree_d   | --gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny3.fa
 gep_leafdup_tree_d    | --gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny153.fa
+addprofile_p          | --addprofile $D/prof_tiny.aln $D/add_base.aln
+addprofile_keeplen_p  | --addprofile $D/prof_tiny.aln --keeplength $D/add_base.aln
+addprofile_fftnsi_p   | --addprofile $D/prof_tiny.aln --maxiterate 2 $D/add_base.aln
+addprofile_large_p    | --addprofile $D/prof_tiny.aln --large $D/add_base.aln
+addprofile_ginsi_p    | --addprofile $D/prof_tiny.aln --globalpair --maxiterate 2 $D/add_base.aln
+addprofile_linsi_p    | --addprofile $D/prof_small.aln --localpair --maxiterate 1000 $D/add_base.aln
+addprofile_notclade_p | --addprofile $D/prof_small.aln $D/add_base.aln
+addprofile_unaligned_p | --addprofile $D/prof_unaligned.aln $D/add_base.aln

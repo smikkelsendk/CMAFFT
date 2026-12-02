@@ -19,6 +19,8 @@ typedef struct {
 	                       alignment formed by the others (disttbfast -I) */
 	int keeplength;     /* --keeplength: columns that only the added
 	                       sequences fill are deleted again (-Y) */
+	int addprofile;     /* with nadd: the added sequences are an alignment
+	                       merged as one group (--addprofile; -K clears it) */
 	int nthreads;       /* -C N: threads for the distances (0 = none, < 0 = one
 	                       per CPU); output does not depend on it */
 	int nthreadstb;     /* -C N-M: threads for the progressive tree (M) */

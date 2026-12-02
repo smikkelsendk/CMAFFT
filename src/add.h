@@ -71,4 +71,9 @@ int add_deletenewinsertions_whole( int on, int an, char **oseq, char **aseq, add
  * sequences, an ordinary merge.  members: guide_tree_members(). */
 void add_merge_plan( int nseq, int nadd, const guide_step *steps, int **members, char *mergeoralign );
 
+/* --addprofile: '1' / '2' where side 0 / side 1 holds exactly the added
+ * sequences (samemember), 'n' everywhere else.  Returns 0 if no branch
+ * qualifies (the added sequences are not a cluster of the tree). */
+int add_profile_plan( int nseq, int nadd, const guide_step *steps, int **members, char *mergeoralign );
+
 #endif

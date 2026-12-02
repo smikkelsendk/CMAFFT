@@ -148,6 +148,7 @@ typedef struct {
 	const char *mergetable; /* --merge FILE (-H 0 for disttbfast, tbfast, dvtditr, setdirection) */
 	merge_table merge;      /* the table, read once the input is known */
 	int fragment;           /* 0 --add, 1 --addfragments, -1 --addfull, -2 --addlong */
+	int addprofile;         /* --addprofile: addarg0="-I" (no -K) */
 	int keeplength;         /* --keeplength (add2ndhalfarg -Y) */
 	int mapout;             /* --mapout / --mapoutfile (-Z -Y): write the deletion map */
 	const char *mapoutfile; /* --mapoutfile FILE; otherwise <addfile>.map */
@@ -446,10 +447,11 @@ static void parse_options( options *o, int argc, char **argv )
 		}
 		else if( !strcmp( a, "--auto" ) ) o->auto_ = 1;
 		else if( !strcmp( a, "--anysymbol" ) || !strcmp( a, "--preservecase" ) ) o->anysymbol = 1;
-		else if( !strcmp( a, "--add" ) ) { o->addfile = NEXTARG; o->fragment = 0; }
-		else if( !strcmp( a, "--addfragments" ) ) { o->addfile = NEXTARG; o->fragment = 1; }
-		else if( !strcmp( a, "--addfull" ) ) { o->addfile = NEXTARG; o->fragment = -1; }
-		else if( !strcmp( a, "--addlong" ) ) { o->addfile = NEXTARG; o->fragment = -2; }
+		else if( !strcmp( a, "--add" ) ) { o->addfile = NEXTARG; o->fragment = 0; o->addprofile = 0; }
+		else if( !strcmp( a, "--addprofile" ) ) { o->addfile = NEXTARG; o->fragment = 0; o->addprofile = 1; }
+		else if( !strcmp( a, "--addfragments" ) ) { o->addfile = NEXTARG; o->fragment = 1; o->addprofile = 0; }
+		else if( !strcmp( a, "--addfull" ) ) { o->addfile = NEXTARG; o->fragment = -1; o->addprofile = 0; }
+		else if( !strcmp( a, "--addlong" ) ) { o->addfile = NEXTARG; o->fragment = -2; o->addprofile = 0; }
 		else if( !strcmp( a, "--merge" ) )
 		{
 			FILE *fp;
@@ -839,7 +841,7 @@ static void stage_args_to_opts( const argvec *av, scoring_opts *so, progressive_
 			case 'L': po->legacygapcost = 1; break;
 			case 'I': po->nadd = atoi( v ); i++; break;
 			case 'Y': po->keeplength = 1; break;
-			case 'K': break;   /* addprofile = 0 */
+			case 'K': po->addprofile = 0; break;
 			case 'C':   /* -C N or -C N-M: N for the distances, M for the tree */
 				po->nthreads = po->nthreadstb = atoi( v );
 				if( strchr( v, '-' ) ) po->nthreadstb = atoi( strchr( v, '-' ) + 1 );
@@ -1095,7 +1097,7 @@ static void tbfast_args_to_opts( const argvec *av, int from, scoring_opts *so, t
 			case 'L': to->legacygapcost = 1; break;
 			case 'I': to->nadd = atoi( v ); i++; break;
 			case 'Y': to->keeplength = 1; break;
-			case 'K': break;   /* addprofile = 0 */
+			case 'K': to->addprofile = 0; break;
 			default: break;
 		}
 	}
@@ -1152,7 +1154,7 @@ static int run_tbfast( const options *o, char *seqtype, int nseq, char **seq, ch
 	if( strcmp( o->distance, "global" ) ) av_words( &av, o->termgapopt );
 	if( o->nadd > 0 )
 	{
-		snprintf( buf, sizeof buf, "-K -I %d", o->nadd );   /* $addarg */
+		snprintf( buf, sizeof buf, "%s %d", o->addprofile ? "-I" : "-K -I", o->nadd );   /* $addarg */
 		av_words( &av, buf );
 		if( o->keeplength ) av_words( &av, "-Y" );        /* $add2ndhalfarg */
 	}
@@ -1747,7 +1749,7 @@ int main( int argc, char **argv )
 	av_words( &av, o.termgapopt );
 	if( o.nadd > 0 )
 	{
-		snprintf( buf, sizeof buf, "-K -I %d", o.nadd );   /* $addarg */
+		snprintf( buf, sizeof buf, "%s %d", o.addprofile ? "-I" : "-K -I", o.nadd );   /* $addarg */
 		av_words( &av, buf );
 		if( o.keeplength ) av_words( &av, "-Y" );        /* $add2ndhalfarg */
 	}

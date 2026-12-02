@@ -464,6 +464,31 @@ int add_deletenewinsertions_whole( int on, int an, char **oseq, char **aseq, add
  * insert it into the alignment of side 0; 'w': both sides consist of added
  * sequences, an ordinary merge.  ('1' cannot occur: added sequences have
  * the highest numbers.) */
+int add_profile_plan( int nseq, int nadd, const guide_step *steps, int **members, char *mergeoralign )
+{
+	int l, k, side, found = 0;
+	for( l=0; l<nseq-1; l++ )
+	{
+		mergeoralign[l] = 'n';
+		for( side=0; side<2; side++ )
+		{
+			int leaf[2];
+			const int *mem;
+			leaf[0] = steps[l].member[side]; leaf[1] = -1;
+			mem = steps[l].child[side] == -1 ? leaf : members[steps[l].child[side]];
+			/* samemember( mem, addmem ): the same set (members are distinct) */
+			for( k=0; mem[k]>-1; k++ ) if( mem[k] < nseq-nadd ) break;
+			if( mem[k] == -1 && k == nadd )
+			{
+				mergeoralign[l] = side == 0 ? '1' : '2';
+				found = 1;
+				break;
+			}
+		}
+	}
+	return found;
+}
+
 void add_merge_plan( int nseq, int nadd, const guide_step *steps, int **members, char *mergeoralign )
 {
 	int l, k, j, side;

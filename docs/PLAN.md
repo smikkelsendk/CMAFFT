@@ -124,6 +124,7 @@ bisected over small commits), so testing has two levels:
 | M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ all items; gate passed (96 regression cases, BAliBASE realcheck, 2000-case fuzz of 10 sets); see "M8 result" |
 | M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | ✅ 1.4-3.5x upstream on one thread, 3.9-7.3x on 16 (BAliBASE), all identical; see "M9 result" |
 | M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | ✅ all four items (see "M10 result"); gate passed 2026-12-02 (5 pre-existing bugs found and fixed) |
+| M11 | `--addprofile` (user, 2026-12-02) | ✅ see "M11 result" |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -731,6 +732,27 @@ m8fragpair, m8mapout, m4add 2000/2000 each; m3 1000/1000, m4frag
 1000/1000, m10unalign 929/929.  One threaded m10unalign case hit the
 600 s timeout under load only (upstream 237 s, cmafft 136 s, 67 s with 4
 threads; identical).
+
+### M11 result
+
+`--addprofile FILE` (2026-12-02): the script passes `-I $nadd` without
+`-K`, so disttbfast/tbfast keep `addprofile = 1`.  After each guide tree
+the added sequences must have equal lengths (else exit 1, "must be
+aligned"); the merge plan is `'1'`/`'2'` at the branch where one side is
+exactly the added set (`samemember`), `'n'` elsewhere
+(`add_profile_plan()` in add.c), and exit 1 if no branch qualifies (the
+profile is not a cluster of that tree; this depends on the strategy: L-INS
+can group a profile that FFT-NS does not).  The profile keeps its gaps
+(`commongappick` on the added rows, no `gappick0`), then the existing `'2'`
+merge inserts it.  Everything downstream (refinement `-K $nadd`,
+`--keeplength`, `--mapout`, `--large`, `--adjustdirection`) is the `--add`
+code unchanged; upstream's two "--addprofile is not yet supported" exits
+are in nodepair code cmafft has no route to.  Verification: 8 regression
+cases (132 total); fuzz sets `m11profile` (FFT-NS/NW-NS, refined, `--large`,
+`--auto`, 2000/2000 + 300/300 with `--thread 4`) and `m11profilepair`
+(L/G/E-INS, 972/972), profiles from roots at varying distance so ~20% are
+not a cluster upstream; ASan+UBSan clean (600 fuzz cases + the new
+regression cases).
 
 ### Lessons for M2+
 

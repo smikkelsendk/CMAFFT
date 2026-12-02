@@ -41,6 +41,7 @@ void progressive_opts_default( progressive_opts *o )
 	o->legacygapcost = 0;
 	o->nadd = 0;
 	o->keeplength = 0;
+	o->addprofile = 1;   /* upstream's default; -K (--add) clears it */
 	o->nthreads = 0;
 	o->nthreadstb = 0;
 	o->compact = 0;
@@ -654,9 +655,40 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		else if( nadd )
 		{
 			int **members = guide_tree_members( nseq, steps );
-			add_merge_plan( nseq, nadd, steps, members, mergeoralign );
-			guide_tree_members_free( nseq, members );
-			for( i=norg; i<nseq; i++ ) strip_gaps( bseq[i], seq[i] );
+			if( o->addprofile )
+			{
+				int found;
+				for( i=norg; i<nseq; i++ )
+					if( strlen( seq[i] ) != strlen( seq[norg] ) )
+					{
+						fprintf( stderr, "###############################################################################\n" );
+						fprintf( stderr, "# ERROR!\n" );
+						fprintf( stderr, "# The %d additional sequences must be aligned\n", nadd );
+						fprintf( stderr, "# Otherwise, try the '--add' option, instead of '--addprofile' option.\n" );
+						fprintf( stderr, "###############################################################################\n" );
+						exit( 1 );
+					}
+				found = add_profile_plan( nseq, nadd, steps, members, mergeoralign );
+				guide_tree_members_free( nseq, members );
+				if( !found )
+				{
+					fprintf( stderr, "###############################################################################\n" );
+					fprintf( stderr, "# ERROR!\n" );
+					fprintf( stderr, "# There is no appropriate position to add the %d sequences in the guide tree.\n", nadd );
+					fprintf( stderr, "# Check whether the %d sequences form a monophyletic cluster.\n", nadd );
+					fprintf( stderr, "# If not, try the '--add' option, instead of the '--addprofile' option.\n" );
+					fprintf( stderr, "############################################################################### \n" );
+					exit( 1 );
+				}
+				add_commongappick( nadd, seq+norg );   /* in place, as upstream */
+				for( i=norg; i<nseq; i++ ) strcpy( bseq[i], seq[i] );
+			}
+			else
+			{
+				add_merge_plan( nseq, nadd, steps, members, mergeoralign );
+				guide_tree_members_free( nseq, members );
+				for( i=norg; i<nseq; i++ ) strip_gaps( bseq[i], seq[i] );
+			}
 			add_commongappick( norg, seq );   /* in place, as upstream */
 			for( i=0; i<norg; i++ ) strcpy( bseq[i], seq[i] );
 		}

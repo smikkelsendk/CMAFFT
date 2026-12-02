@@ -115,6 +115,15 @@ OPTION_SETS["m10largeadd"] = OPTION_SETS["m1"] + [["--keeplength"], ["--keepleng
 OPTION_SETS["m10unalign"] = OPTION_SETS["m1"] + [
     ["--gop", "-1.0"], ["--gep", "0.3"], ["--gep", "1.0"], ["--gexp", "-0.05"], ["--anysymbol"], ["--adjustdirection"],
     ["--treeout"], ["--retree", "0"], ["--reorder"]]
+# --addprofile (an aligned group added as one profile), progressive/refined
+# and with the pair strategies (tbfast)
+OPTION_SETS["m11profile"] = OPTION_SETS["m1"] + [
+    ["--keeplength"], ["--mapout"], ["--anysymbol"], ["--adjustdirection"], ["--retree", "1"],
+    ["--maxiterate", "2"], ["--maxiterate", "1000"], ["--retree", "0"], ["--treeout"], ["--large"],
+    ["--auto"], ["--reorder"]]
+OPTION_SETS["m11profilepair"] = OPTION_SETS["m3"] + [
+    ["--keeplength"], ["--mapout"], ["--anysymbol"], ["--adjustdirection"], ["--treeout"],
+    ["--retree", "0"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {
     "m10unalign": [["--globalpair", "--unalignlevel", u] + it for u in ("0.1", "0.3", "0.5", "0.8", "0.95", "1.0", "0", "0.0")
@@ -139,6 +148,8 @@ FORCED = {
     "m4dir": [["--adjustdirection"], ["--adjustdirectionaccurately"]],
     "m4any": [["--anysymbol"], ["--preservecase"]],
     "m4auto": [["--auto"]],
+    "m11profilepair": [[p] + it for p in ["--localpair", "--globalpair", "--genafpair"]
+                       for it in [[], ["--maxiterate", "1000"], ["--maxiterate", "2"]]],
     "m3": [[p] + it for p in ["--localpair", "--globalpair", "--genafpair"]
            for it in [[], ["--maxiterate", "1000"], ["--maxiterate", "2"], ["--maxiterate", "16"]]],
     "m2": [["--maxiterate", "1000"], ["--maxiterate", "1000"], ["--maxiterate", "2"],
@@ -238,6 +249,48 @@ def make_add_input(rng):
     new = "".join(fasta(f"new{i}", a) for i, a in enumerate(adds))
     if rng.random() < 0.2:
         new = "\n" + new.replace("\n>", "\n\n>")  # empty lines are dropped
+    return org, new
+
+
+def make_profile_input(rng):
+    """An existing alignment and an aligned profile (--addprofile).  The
+    profile's group root is the base root with few or many substitutions
+    or unrelated, so it is sometimes not a cluster of the guide tree
+    (upstream stops with exit 1).  Sometimes a profile row is not aligned."""
+    nuc = rng.random() < 0.4
+    alpha = NT if nuc else AA
+    length = rng.choice([10, 40, 100, 300, 800])
+    root = [rng.choice(alpha) for _ in range(length)]
+    sub, gap = rng.uniform(0.02, 0.4), rng.uniform(0.0, 0.3)
+
+    def group(groot, n, s):
+        rows = []
+        for _ in range(n):
+            row, inrun = [], False
+            for c in groot:
+                inrun = rng.random() < (0.7 if inrun else gap / 4)
+                row.append("-" if inrun else (rng.choice(alpha) if rng.random() < s else c))
+            rows.append(row)
+        for _ in range(rng.randint(0, 3)):  # all-gap columns
+            k = rng.randrange(len(groot) + 1)
+            for row in rows:
+                row.insert(k, "-")
+        return ["".join(r) for r in rows]
+    base = group(root, rng.choice([1, 2, 3, 5, 10, 25]), sub)
+    d = rng.choice([0.0, 0.1, 0.3, 0.6, 1.0])
+    proot = [rng.choice(alpha) if rng.random() < d else c for c in root]
+    if rng.random() < 0.3:  # different length (indels against the base)
+        proot = proot[rng.randrange(1 + len(proot) // 5):]
+        proot += [rng.choice(alpha) for _ in range(rng.randint(0, 20))]
+    prof = group(proot, rng.choice([1, 1, 2, 3, 5, 12]), sub / 2)
+    if len(prof) > 1 and rng.random() < 0.03:  # not aligned
+        prof[-1] = prof[-1][:-1]
+    width = rng.choice([60, 1000])
+
+    def fasta(name, s):
+        return ">" + name + "\n" + "\n".join(s[j:j + width] for j in range(0, len(s), width)) + "\n"
+    org = "".join(fasta(f"base{i} t", r) for i, r in enumerate(base))
+    new = "".join(fasta(f"prof{i}", r) for i, r in enumerate(prof))
     return org, new
 
 
@@ -361,6 +414,12 @@ def one(case):
                   rng.choice(["--add", "--addfragments", "--addfull", "--addlong"]) if optset == "m8mapout" else
                   rng.choice(["--addfragments", "--addfull", "--addlong"]))
         extra = [addopt, addpath]
+    elif optset in ("m11profile", "m11profilepair"):
+        text, addtext = make_profile_input(rng)
+        addpath = os.path.join(OUT, f"{optset}_{seed}.add.fa")
+        with open(addpath, "w") as f:
+            f.write(addtext)
+        extra = ["--addprofile", addpath]
     elif optset == "m10merge":
         text, addtext = make_merge_input(rng)
         tabpath = os.path.join(OUT, f"{optset}_{seed}.tab")
