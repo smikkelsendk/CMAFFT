@@ -770,7 +770,9 @@ static int splitseq( pt_ctx *c, pt_scores *scores, int nin, int uniform, int qin
 		/* tree of the representatives (fixed_musclesupg_double_realloc_nobk_halfmtx) */
 		steps = xcalloc( nyuko - 1, sizeof( guide_step ) );
 		if( nyuko > 2 )
-			guide_tree_cluster( nyuko, pickmtx, c->o->sueff, steps );
+			{
+				if( guide_tree_cluster( nyuko, pickmtx, c->o->sueff, 1, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
+			}
 		else
 		{
 			steps[0].member[0] = 0; steps[0].child[0] = -1;

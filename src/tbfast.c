@@ -174,14 +174,17 @@ static int tb_step( void *vctx, int tid, int l )
 
 	if( l < 1000 || l % 100 == 0 ) fprintf( stderr, "\rSTEP % 5d /%d ", l+1, c->nseq-1 );
 
-	if( o->specificity != 0.0 )
+	/* makedynamicmtx( dynamicmtx, n_dis_consweight_multi, dep[l].distfromtip ), called
+	 * on every merge even without --unalignlevel: the offset min(0, distfromtip - spec)
+	 * is then non-zero only for a negative height, which a negative pair score
+	 * (e.g. a large --gep) can produce.  Without it the matrix is the plain one. */
+	if( scoring_dist2offset( o->specificity, st->distfromtip * 2.0 ) != 0.0 )
 	{
-		/* makedynamicmtx( dynamicmtx, n_dis_consweight_multi, dep[l].distfromtip );
-		 * merged profiles cannot be reused when the matrix changes */
 		scoring_dynamic_matrix( sc, o->specificity, st->distfromtip, t->dynmtx );
 		dyn = t->dynmtx;
 	}
 	dp_profile_args_default( &pa, sc, dyn );
+	/* Salignmm.c: the profile cache is off whenever specificityconsideration != 0 */
 	if( o->specificity != 0.0 ) pa.cache_ok = 0;
 	pa.headgp = pa.tailgp = o->outgap;
 	pa.firstmem = mem0[0];
@@ -415,6 +418,7 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 	eff = xcalloc( nseq, sizeof( double ) );
 
 	fprintf( stderr, "Constructing a UPGMA tree ... " );
+	if( getenv("DBGD") ) { int a,b; for(a=0;a<nseq;a++){for(b=a+1;b<nseq;b++) fprintf(stderr," %g",dist[a][b-a]); fprintf(stderr,"\n");} }
 	if( o->merge )
 	{
 		if( guide_tree_cluster_constrained( nseq, dist, o->sueff, o->merge->n, o->merge->groups, steps ) )
@@ -429,7 +433,9 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 		}
 	}
 	else
-		guide_tree_cluster( nseq, dist, o->sueff, steps );
+	{
+		if( guide_tree_cluster( nseq, dist, o->sueff, 1, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
+	}
 	fprintf( stderr, "\ndone.\n\n" );
 	halfmtx_free( dist, nseq );
 	if( o->newick )

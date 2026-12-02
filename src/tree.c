@@ -28,8 +28,9 @@ typedef struct bchain {
 	int pos;
 } bchain;
 
-/* nearest active cluster to pos */
-static void setnearest( bchain *acpt, double **eff, double *mindisfrompt, int *nearestpt, int pos )
+/* nearest active cluster to pos.  freed (or NULL) marks the rows upstream has
+   freed (efffree): reading one is a NULL dereference there, reported as -1. */
+static int setnearest( bchain *acpt, double **eff, const char *freed, double *mindisfrompt, int *nearestpt, int pos )
 {
 	int j, nearest = -1;
 	double tmp, mindisfrom = 999.9;
@@ -38,6 +39,7 @@ static void setnearest( bchain *acpt, double **eff, double *mindisfrompt, int *n
 	for( a=( acpt+pos )->next; a!=NULL; a=a->next )
 	{
 		j = a->pos;
+		if( freed && freed[pos] ) return -1;
 		if( ( tmp = eff[pos][j-pos] ) < mindisfrom )
 		{
 			mindisfrom = tmp;
@@ -47,6 +49,7 @@ static void setnearest( bchain *acpt, double **eff, double *mindisfrompt, int *n
 	for( a=acpt; a && a->pos!=pos; a=a->next )
 	{
 		j = a->pos;
+		if( freed && freed[j] ) return -1;
 		if( ( tmp = eff[j][pos-j] ) < mindisfrom )
 		{
 			mindisfrom = tmp;
@@ -55,11 +58,12 @@ static void setnearest( bchain *acpt, double **eff, double *mindisfrompt, int *n
 	}
 	*mindisfrompt = mindisfrom;
 	*nearestpt = nearest;
+	return 0;
 }
 
-void guide_tree_cluster( int nseq, double **eff, double sueff, guide_step *steps )
+int guide_tree_cluster( int nseq, double **eff, double sueff, int efffree, guide_step *steps )
 {
-	int i, k, im = -1, jm = -1, prevnode;
+	int rc = 0, i, k, im = -1, jm = -1, prevnode;
 	int miniim, maxiim, minijm, maxijm;
 	double sueff1 = 1 - sueff, sueff05 = sueff * 0.5;
 	double *tmptmplen = xcalloc( nseq, sizeof( double ) );
@@ -67,6 +71,7 @@ void guide_tree_cluster( int nseq, double **eff, double sueff, guide_step *steps
 	int *hist = xcalloc( nseq, sizeof( int ) );
 	int *nearest = xcalloc( nseq, sizeof( int ) );
 	bchain *ac = xcalloc( nseq, sizeof( bchain ) );
+	char *freed = efffree ? xcalloc( nseq, 1 ) : NULL;
 	bchain *a;
 
 	for( i=0; i<nseq; i++ )
@@ -77,7 +82,7 @@ void guide_tree_cluster( int nseq, double **eff, double sueff, guide_step *steps
 	}
 	ac[nseq-1].next = NULL;
 
-	for( i=0; i<nseq; i++ ) setnearest( ac, eff, mindisfrom+i, nearest+i, i );
+	for( i=0; i<nseq; i++ ) setnearest( ac, eff, NULL, mindisfrom+i, nearest+i, i );
 	for( i=0; i<nseq; i++ ) hist[i] = -1;
 
 	fprintf( stderr, "\n" );
@@ -85,6 +90,7 @@ void guide_tree_cluster( int nseq, double **eff, double sueff, guide_step *steps
 	{
 		double minscore = 999.9, eff0, eff1, tmp;
 		guide_step *st = steps + k;
+		int found = 0;
 
 		if( k % 10 == 0 ) fprintf( stderr, "\r% 5d / %d", k, nseq );
 
@@ -95,9 +101,15 @@ void guide_tree_cluster( int nseq, double **eff, double sueff, guide_step *steps
 			{
 				im = i;
 				minscore = mindisfrom[i];
+				found = 1;
 			}
 		}
+		/* No distance below upstream's 999.9 sentinel: at the first merge im is
+		   still -1 and upstream reads nearest[-1]; later im is the previous
+		   merge's (stale) cluster.  Out-of-range reads are crashes upstream. */
+		if( !found && im == -1 ) { rc = -1; break; }
 		jm = nearest[im];
+		if( jm == -1 ) { rc = -1; break; }
 		if( jm < im )
 		{
 			i = jm; jm = im; im = i;
@@ -151,6 +163,7 @@ void guide_tree_cluster( int nseq, double **eff, double sueff, guide_step *steps
 				miniim = im; maxiim = i;
 				minijm = jm; maxijm = i;
 			}
+			if( freed && ( freed[miniim] || freed[minijm] ) ) { rc = -1; goto out; }
 			eff0 = eff[miniim][maxiim-miniim];
 			eff1 = eff[minijm][maxijm-minijm];
 			tmp = eff[miniim][maxiim-miniim] = ( eff0 < eff1 ? eff0 : eff1 ) * sueff1 + ( eff0 + eff1 ) * sueff05;
@@ -167,9 +180,11 @@ void guide_tree_cluster( int nseq, double **eff, double sueff, guide_step *steps
 			if( nearest[i] == jm ) nearest[i] = im;
 		}
 
-		/* remove jm from the active list */
+		/* remove jm from the active list (ac[0].prev points before the array) */
+		if( ac[jm].prev == ac-1 ) { rc = -1; break; }
 		ac[jm].prev->next = ac[jm].next;
 		if( ac[jm].next != NULL ) ac[jm].next->prev = ac[jm].prev;
+		if( freed ) freed[jm] = 1;   /* free( eff[jm] ); eff[jm] = NULL; */
 
 		for( a=ac; a!=NULL; a=a->next )
 		{
@@ -178,17 +193,21 @@ void guide_tree_cluster( int nseq, double **eff, double sueff, guide_step *steps
 			{
 				if( i < im ) { miniim = i; maxiim = im; }
 				else         { miniim = im; maxiim = i; }
+				if( freed && freed[miniim] ) { rc = -1; goto out; }
 				if( eff[miniim][maxiim-miniim] > mindisfrom[i] )
-					setnearest( ac, eff, mindisfrom+i, nearest+i, i );
+					if( setnearest( ac, eff, freed, mindisfrom+i, nearest+i, i ) ) { rc = -1; goto out; }
 			}
 		}
 	}
 
+out:
 	free( tmptmplen );
 	free( mindisfrom );
 	free( hist );
 	free( nearest );
 	free( ac );
+	free( freed );
+	return rc;
 }
 
 /* ---- constrained UPGMA (--merge) --------------------------------------- */
@@ -307,7 +326,7 @@ int guide_tree_cluster_constrained( int nseq, double **eff, double sueff, int ng
 	}
 	ac[nseq-1].next = NULL;
 
-	for( i=0; i<nseq; i++ ) setnearest( ac, eff, mindisfrom+i, nearest+i, i );
+	for( i=0; i<nseq; i++ ) setnearest( ac, eff, NULL, mindisfrom+i, nearest+i, i );
 	for( i=0; i<nseq; i++ ) hist[i] = -1;
 
 	fprintf( stderr, "\n" );
@@ -492,7 +511,7 @@ int guide_tree_cluster_constrained( int nseq, double **eff, double sueff, int ng
 				if( i < im ) { miniim = i; maxiim = im; }
 				else         { miniim = im; maxiim = i; }
 				if( eff[miniim][maxiim-miniim] > mindisfrom[i] )
-					setnearest( ac, eff, mindisfrom+i, nearest+i, i );
+					setnearest( ac, eff, NULL, mindisfrom+i, nearest+i, i );
 			}
 		}
 	}
@@ -515,15 +534,20 @@ done:
 	return rc;
 }
 
-static int *leaf_order( const guide_step *steps, int pos, int *order )
+/* A tree built from a stale cluster (see guide_tree_cluster) can name a leaf
+   twice; upstream's topolorderz then writes past its order array.  Stop there. */
+static int *leaf_order( const guide_step *steps, int pos, int *order, const int *end )
 {
 	int k;
 	for( k=0; k<2; k++ )
 	{
 		if( steps[pos].child[k] == -1 )
+		{
+			if( order == end ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
 			*order++ = steps[pos].member[k];
+		}
 		else
-			order = leaf_order( steps, steps[pos].child[k], order );
+			order = leaf_order( steps, steps[pos].child[k], order, end );
 	}
 	return order;
 }
@@ -531,7 +555,7 @@ static int *leaf_order( const guide_step *steps, int pos, int *order )
 void guide_tree_leaf_order( int n, const guide_step *steps, int *order )
 {
 	if( n < 2 ) { if( n == 1 ) order[0] = 0; return; }
-	leaf_order( steps, n-2, order );
+	leaf_order( steps, n-2, order, order + n );
 }
 
 int *guide_step_members( const guide_step *st, int **mem )

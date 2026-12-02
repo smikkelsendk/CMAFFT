@@ -1108,7 +1108,10 @@ void refine_alignment( const refine_opts *o, const scoring *sc, int nseq, char *
 			exit( 1 );
 	}
 	else
-		guide_tree_cluster( nseq, dist, o->sueff, steps );
+	{
+		/* fixed_musclesupg_double_treeout: full matrix, nothing freed */
+		if( guide_tree_cluster( nseq, dist, o->sueff, 0, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
+	}
 	halfmtx_free( dist, nseq );
 	if( o->newick )
 	{

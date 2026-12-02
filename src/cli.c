@@ -1329,6 +1329,11 @@ static int run_addsingle( const options *o, char *seqtype, int nseq, char **seq,
 	addsingle_opts ao;
 	char st;
 
+	/* An existing alignment with no residue at all makes upstream's addsingle
+	   crash (segmentation fault, exit 1) on every route; stop the same way. */
+	for( i = 0; i < norg; i++ ) if( seq[i][strspn( seq[i], "-" )] ) break;
+	if( i == norg ) die( "\naddsingle: the existing alignment has no residue (upstream crashes here).\n" );
+
 	snprintf( addarg, sizeof addarg, "-K -I %d%s", nadd, o->fragment == 1 ? " -g -0.01" : "" );
 	if( ktuples ) localparam[0] = 0;
 	else snprintf( localparam, sizeof localparam, "-l %s", o->weighti );

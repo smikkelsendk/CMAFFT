@@ -16,7 +16,13 @@ typedef struct {
  * with MAFFT's mixed linkage:
  *   d(new, x) = min(d0, d1) * (1 - sueff) + (d0 + d1) * sueff / 2
  * (sueff 0 = single linkage, 1 = average of the two).  steps has n-1 entries. */
-void guide_tree_cluster( int n, double **dist, double sueff, guide_step *steps );
+int guide_tree_cluster( int n, double **dist, double sueff, int efffree, guide_step *steps );
+/* Returns -1 where upstream reads out of range (no distance below its 999.9
+ * sentinel at the first merge) or, with efffree (rows freed as clusters are
+ * merged, as tbfast, addsingle, splittbfast and some disttbfast calls do),
+ * dereferences a freed row: upstream crashes there, so callers exit 1. */
+#define GUIDE_TREE_CRASH "\nThe guide tree cannot be built from these distances (upstream MAFFT crashes here).\n"
+
 
 /* guide_tree_cluster() with groups that must stay monophyletic (--merge;
  * fixed_supg_double_realloc_nobk_halfmtx_treeout_constrained and its

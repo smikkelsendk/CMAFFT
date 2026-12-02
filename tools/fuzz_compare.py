@@ -54,6 +54,7 @@ OPTION_SETS["m2"] = OPTION_SETS["m1"]
 OPTION_SETS["m3"] = OPTION_SETS["m1"] + [
     ["--lop", "-3.0"], ["--lep", "0.2"], ["--lexp", "-0.2"], ["--LOP", "-4.0"], ["--LEXP", "-0.1"],
     ["--gop", "-1.0"], ["--gep", "0.3"], ["--gexp", "-0.05"],
+    ["--gep", "1.0"],   # negative pair scores: stale/crashing guide trees upstream
 ]
 # milestone 4: --adjustdirection*, --anysymbol/--preservecase, --auto (with M3 options)
 OPTION_SETS["m4dir"] = OPTION_SETS["m3"] + [["--localpair"], ["--globalpair"], ["--maxiterate", "2"],
@@ -112,7 +113,7 @@ OPTION_SETS["m10largeadd"] = OPTION_SETS["m1"] + [["--keeplength"], ["--keepleng
                                                 ["--mapout"], ["--treeout"], ["--reorder"], ["--auto"]]
 # M10: --unalignlevel (G-INS-1; the forced group picks the level)
 OPTION_SETS["m10unalign"] = OPTION_SETS["m1"] + [
-    ["--gop", "-1.0"], ["--gep", "0.3"], ["--gexp", "-0.05"], ["--anysymbol"], ["--adjustdirection"],
+    ["--gop", "-1.0"], ["--gep", "0.3"], ["--gep", "1.0"], ["--gexp", "-0.05"], ["--anysymbol"], ["--adjustdirection"],
     ["--treeout"], ["--retree", "0"], ["--reorder"]]
 # one of these is added to every case of the set
 FORCED = {

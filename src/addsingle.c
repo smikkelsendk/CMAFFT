@@ -76,7 +76,7 @@ static void otree_build( otree *t, int n, double **dist, double sueff )
 	t->distfromtip = xcalloc( n, sizeof( double ) );
 	if( n < 2 ) return;
 	steps = xcalloc( n, sizeof( guide_step ) );
-	guide_tree_cluster( n, dist, sueff, steps );
+	if( guide_tree_cluster( n, dist, sueff, 1, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
 	for( k=0; k<n-1; k++ )
 	{
 		t->topol[k] = xcalloc( 2, sizeof( int * ) );

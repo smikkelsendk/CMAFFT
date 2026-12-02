@@ -601,7 +601,7 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		else
 		{
 			fprintf( stderr, "Constructing a UPGMA tree (efffree=%d) ... ", !calcpairdists );
-			guide_tree_cluster( nseq, mtx, o->sueff, steps );
+			if( guide_tree_cluster( nseq, mtx, o->sueff, !calcpairdists, steps ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
 			if( !calcpairdists ) { halfmtx_free( mtx, nseq ); mtx = NULL; }
 		}
 		fprintf( stderr, "\ndone.\n\n" );

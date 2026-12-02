@@ -1,4 +1,4 @@
-# Handover note (2026-12-01, M10 done: --merge, --large --add, --auto >= 200000, --unalignlevel/--allowshift)
+# Handover note (2026-12-02, M10 done and gated: --merge, --large --add, --auto >= 200000, --unalignlevel/--allowshift)
 
 Read this first, then `docs/PLAN.md` (scope, milestones, M1 result) and
 `README.md` (setup, commands).
@@ -289,6 +289,11 @@ regression cases, a fuzz option set and `make quick`; gate at the end:
 3. `--auto` on >= 200000 sequences ✅ (parttree; checked by hand, see PLAN);
 4. `--unalignlevel` / `--allowshift` ✅ (G-INS-1/i; see PLAN "M10 result").
 The order is a judgement of how much each is used (no usage data).
+Gate passed 2026-12-02; it found 5 bugs (4 older than M10: tbfast's
+dynamic matrix on negative tree heights, guide trees from distances >= 999.9
+where upstream crashes, all-gap alignments with addsingle, `--retree 0`
+with `--anysymbol --keeplength --add`), all fixed; see "Gate" under
+"M10 result" in PLAN.md.  Nothing is decided after M10.
 
 ## Other candidates (not decided)
 

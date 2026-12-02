@@ -1,3 +1,4 @@
-merge_single_duptable	--merge $D/merge_dup.tab $D/e_single.fa
-merge_dup_p	--merge $D/merge_dup.tab $D/merge_p.fa
-retree0_add_anysym_keeplen_p	--retree 0 --anysymbol --keeplength --add $D/add_new.fa $D/add_base.aln
+gep_stale_tree_d	--gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny1.fa
+gep_nomin_tree_d	--gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny2.fa
+gep_freedrow_tree_d	--gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny3.fa
+gep_leafdup_tree_d	--gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny153.fa

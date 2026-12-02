@@ -123,7 +123,7 @@ bisected over small commits), so testing has two levels:
 | M7 | real-data harness: BAliBASE 3 + HomFam families in git-ignored `bench/`, `tools/realbench`, `make realcheck` (byte identity, all modes); speed baseline | ✅ harness, all BAliBASE identical, baseline (see M7 result); final speed table at the end |
 | M8 | missing options, in this order: `--auto` on >= 20000 sequences; `--retree 0` (FFT-NS differs); `--treeout`, `--aamatrix`; `--add` with L/G/E-INS, `--addfragments` with `--localpair`/`--6merpair`, `--mapout` | ✅ all items; gate passed (96 regression cases, BAliBASE realcheck, 2000-case fuzz of 10 sets); see "M8 result" |
 | M9 | performance against the M7 baseline (DP loop, `match_calc`, refinement thread scaling, memory with many threads, remaining single-threaded stages); HomFam timings; final speed table | ✅ 1.4-3.5x upstream on one thread, 3.9-7.3x on 16 (BAliBASE), all identical; see "M9 result" |
-| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | ✅ all four items (see "M10 result"); gate pending |
+| M10 | more options, by likely use (2026-12-01): `--merge`; `--large` with `--add`; `--auto` on >= 200000 sequences; `--unalignlevel`/`--allowshift` | ✅ all four items (see "M10 result"); gate passed 2026-12-02 (5 pre-existing bugs found and fixed) |
 
 Inside each milestone, modules are checked first against the per-stage traces
 (e.g. the distance matrix / guide tree `disttbfast` writes to `trace` and
@@ -675,7 +675,8 @@ exits 0.  Ported pieces:
 - pairwise (pairlocalalign 'A'): pairs with distance offset < 0 are
   realigned with the lowered matrix for the constraints (distance kept);
 - tbfast: every merge uses the matrix of its tree height and the merged
-  profile cache is off (`cache_ok`);
+  profile cache is off (`cache_ok`; Salignmm.c ties it to the level, not to
+  the matrix actually changing);
 - dvtditr: `maxdistclass` (up to 11 classes: above 0.9 upstream's loop runs
   off the end), class matrices, `distFromABranch` (path lengths on the
   unrooted tree; built for `--unweight` too, as upstream), classifypairs,
@@ -696,6 +697,40 @@ Verification: 8 regression cases; fuzz set `m10unalign` (levels, G-INS-1/i,
 `--allowshift`, `--shiftpenalty`, refused combinations): ~1900 cases +
 ~550 with `--thread 4` identical (cases where upstream exceeds 600 s are
 skipped); ASan+UBSan clean on the new regression cases.
+
+Gate (2026-12-01/02, `make gate` + 2000-case fuzz per set + 500 with
+`--thread 4` for m2, m3, m8fragpair and the M10 sets): BAliBASE 386/386 for
+L-INS-i, G-INS-i, E-INS-i and parttree.  The fuzz found five mismatches, all
+in code older than M10 except the first, and all fixed:
+- `--merge` on a one-sequence input: the stages stop ("Only 1 sequence
+  found") before upstream reads the table, so a bad table is not an error
+  there (it still is with `--adjustdirection`, whose stage reads it);
+- `--retree 0 --anysymbol --keeplength --add`: exit 1, as upstream's
+  restore step finds no `_deletelist` (tree-only mode never writes it);
+- `--addfragments`/`--addlong`/`--addfull` on an existing alignment with
+  no residue at all: upstream's addsingle crashes on every route, so exit 1;
+- tbfast (L/G/E-INS-*): upstream calls `makedynamicmtx` on every merge, not
+  only with `--unalignlevel`.  With level 0 it is a no-op unless the tree
+  height is negative, which a gap extension so large that even identities
+  score below 0 (e.g. `--gep 0.3` on DNA with an extreme base composition)
+  produces: then every score drops by `height * 600`;
+- guide trees from such distances (all >= upstream's 999.9 sentinel): no
+  candidate at the first merge reads `nearest[-1]`; later merges reuse the
+  previous (stale) cluster, and with `efffree` (tbfast, addsingle,
+  splittbfast, disttbfast's last tree) a merged cluster's row is freed, so
+  reading it is a NULL dereference; a stale tree can also name a leaf
+  twice, and `topolorderz` then writes past its array.  Upstream crashes in
+  each case; `guide_tree_cluster()` tracks the freed rows and returns -1
+  at the same points, and the leaf order stops at n leaves; cmafft exits 1.
+  Where upstream survives a stale tree, cmafft's output was already
+  identical (and ASan-clean).  Checked on 4000 tiny random DNA inputs with
+  `--gep 0.6..1.0`: all identical (exit status and output).
+13 regression cases added (124 total); `--gep 1.0` added to the m3 and
+m10unalign fuzz sets.  Reruns after the fixes: m10merge, m10largeadd,
+m8fragpair, m8mapout, m4add 2000/2000 each; m3 1000/1000, m4frag
+1000/1000, m10unalign 929/929.  One threaded m10unalign case hit the
+600 s timeout under load only (upstream 237 s, cmafft 136 s, 67 s with 4
+threads; identical).
 
 ### Lessons for M2+
 

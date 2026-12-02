@@ -148,3 +148,11 @@ shiftpenalty_ginsi_p  | --globalpair --shiftpenalty 5 --unalignlevel 0 --maxiter
 merge_single_duptable | --merge $D/merge_dup.tab $D/e_single.fa
 merge_dup_p           | --merge $D/merge_dup.tab $D/merge_p.fa
 retree0_add_anysym_keeplen_p | --retree 0 --anysymbol --keeplength --add $D/add_new.fa $D/add_base.aln
+addfull_allgap_base   | --addfull $D/add_new.fa $D/allgap_base.aln
+addfrag_allgap_base   | --localpair --addfragments $D/add_new.fa $D/allgap_base.aln
+gep_fmodel_gins1_d    | --gep 0.3 --fmodel --globalpair --maxiterate 0 $D/dna_nog.fa
+gep_fmodel_ginsi_d    | --gep 0.3 --fmodel --globalpair --maxiterate 1000 $D/dna_nog.fa
+gep_stale_tree_d      | --gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny1.fa
+gep_nomin_tree_d      | --gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny2.fa
+gep_freedrow_tree_d   | --gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny3.fa
+gep_leafdup_tree_d    | --gep 1.0 --globalpair --maxiterate 0 $D/gep_tiny153.fa
