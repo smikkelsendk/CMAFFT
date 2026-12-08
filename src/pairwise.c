@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <limits.h>
 
 #include "pairwise.h"
 #include "parallel.h"
@@ -45,7 +47,13 @@ typedef struct pw_ws {
 	char *mseq1, *mseq2;
 	int **ijpi, **ijpj, nijp1, nijp2;
 	double (*amino_dyn)[256];
+	int (*amino_int)[256];   /* amino_dyn as integers, if every entry is one */
+	int maxabs;              /* largest |entry| of amino_int */
+	struct lfill *lf;        /* vector fill buffers, NULL until used */
 } pw_ws;
+
+struct lfill;
+static void lfill_free( struct lfill *f );
 
 static void pw_free_rows( int **m, int n )
 {
@@ -63,6 +71,8 @@ static void pw_ws_free( pw_ws *w )
 	pw_free_rows( w->ijpi, w->nijp1 );
 	pw_free_rows( w->ijpj, w->nijp1 );
 	free( w->amino_dyn );
+	free( w->amino_int );
+	if( w->lf ) { lfill_free( w->lf ); free( w->lf ); }
 	memset( w, 0, sizeof *w );
 }
 
@@ -114,6 +124,24 @@ static void pw_set_matrix( pw_ws *w, const scoring *sc, double (*dyn)[26] )
 	if( !w->amino_dyn ) w->amino_dyn = xcalloc( 256, sizeof *w->amino_dyn );
 	for( i=0; i<sc->nalphabets; i++ ) for( j=0; j<sc->nalphabets; j++ )
 		w->amino_dyn[sc->amino[i]][sc->amino[j]] = dyn[i][j];
+	/* integer copy: only if every entry is a whole number of moderate size
+	 * and none is -0.0, so that integer sums equal the double ones */
+	free( w->amino_int );
+	w->amino_int = NULL;
+	w->amino_int = xcalloc( 256, sizeof *w->amino_int );
+	w->maxabs = 0;
+	for( i=0; i<256; i++ ) for( j=0; j<256; j++ )
+	{
+		double v = w->amino_dyn[i][j];
+		if( !( v >= -1e6 && v <= 1e6 ) || v != (double)(int)v || ( v == 0.0 && signbit( v ) ) )
+		{
+			free( w->amino_int );
+			w->amino_int = NULL;
+			return;
+		}
+		w->amino_int[i][j] = (int)v;
+		if( abs( (int)v ) > w->maxabs ) w->maxabs = abs( (int)v );
+	}
 }
 
 static void match_calc_mtx( double (*mtx)[256], double *match, const char *s1, const char *seq2, int i1, int lgth2 )
@@ -124,15 +152,22 @@ static void match_calc_mtx( double (*mtx)[256], double *match, const char *s1, c
 
 /* ---- local alignment (L__align11) --------------------------------------- */
 
+/* the traceback entry of cell (i, j): 0 diagonal, < 0 horizontal gap
+ * from column j+entry, > 0 vertical gap from row i-entry, localstop */
+typedef struct {
+	int **ijp;                /* the full table (double and scalar fills) */
+	const struct lfill *lf;   /* or the move kinds of the vector fill */
+	int localstop;
+} lt_src;
+
+static int lt_get( const lt_src *src, int i, int j );
+
 static void ltracking( const char *seq1, const char *seq2, char **r1, char **r2, char *mseq1, char *mseq2,
-                       int **ijp, int *off1pt, int *off2pt, int endi, int endj, int localstop )
+                       const lt_src *src, int *off1pt, int *off2pt, int endi, int endj )
 {
-	int i, j, l, iin, jin, k, limk, ifi = 0, jfi = 0;
+	int l, iin, jin, k, limk, ifi = 0, jfi = 0, e, localstop = src->localstop;
 	int lgth1 = (int)strlen( seq1 ), lgth2 = (int)strlen( seq2 );
 	char *p1, *p2;
-
-	for( i=0; i<lgth1+1; i++ ) ijp[i][0] = localstop;
-	for( j=0; j<lgth2+1; j++ ) ijp[0][j] = localstop;
 
 	p1 = mseq1 + lgth1+lgth2; *p1 = 0;
 	p2 = mseq2 + lgth1+lgth2; *p2 = 0;
@@ -140,13 +175,14 @@ static void ltracking( const char *seq1, const char *seq2, char **r1, char **r2,
 	limk = lgth1+lgth2;
 	for( k=0; k<=limk; k++ )
 	{
-		if( ijp[iin][jin] < 0 )
+		e = lt_get( src, iin, jin );
+		if( e < 0 )
 		{
-			ifi = iin-1; jfi = jin+ijp[iin][jin];
+			ifi = iin-1; jfi = jin+e;
 		}
-		else if( ijp[iin][jin] > 0 )
+		else if( e > 0 )
 		{
-			ifi = iin-ijp[iin][jin]; jfi = jin-1;
+			ifi = iin-e; jfi = jin-1;
 		}
 		else
 		{
@@ -169,7 +205,7 @@ static void ltracking( const char *seq1, const char *seq2, char **r1, char **r2,
 		if( iin <= 0 || jin <= 0 ) break;
 		*--p1 = seq1[ifi];
 		*--p2 = seq2[jfi];
-		if( ijp[ifi][jfi] == localstop ) break;
+		if( lt_get( src, ifi, jfi ) == localstop ) break;
 		k++;
 		iin = ifi; jin = jfi;
 	}
@@ -177,6 +213,451 @@ static void ltracking( const char *seq1, const char *seq2, char **r1, char **r2,
 	*off2pt = ( jfi == -1 ) ? 0 : jfi;
 	*r1 = p1;
 	*r2 = p2;
+}
+
+/* local_align in integers: with whole-number scores the double recurrence
+ * computes exact integers (no rounding, no -0.0), so int arithmetic makes
+ * the same comparisons, ties and traceback.  Returns 0 if not applicable. */
+static int local_int_params( const pw_ws *w, const scoring *sc, double scoreoffset, int lgth1, int lgth2, int *thr );
+
+static int local_align_int( pw_ws *w, const scoring *sc, double scoreoffset, const char *seq1, const char *seq2,
+                            int *endi, int *endj, double *maxwmpt )
+{
+	int i, j, lgth1 = (int)strlen( seq1 ), lgth2 = (int)strlen( seq2 ), localstop;
+	int thr, pen = sc->penalty, pen_ex = sc->penalty_ex, maxwm = 0, endali = 0, endalj = 0, first = 1;
+	int *cur, *prev, *init, *m, *mp, **ijp;
+
+	if( !local_int_params( w, sc, scoreoffset, lgth1, lgth2, &thr ) ) return 0;
+
+	ijp = w->ijpi;
+	cur = (int *)w->w1; prev = (int *)w->w2;
+	init = (int *)w->initverticalw;
+	m = (int *)w->m; mp = w->mp;
+	localstop = lgth1+lgth2+1;
+
+	{
+		const int *row = w->amino_int[(unsigned char)seq2[0]];
+		for( i=0; i<lgth1; i++ ) init[i] = row[(unsigned char)seq1[i]];
+		row = w->amino_int[(unsigned char)seq1[0]];
+		for( j=0; j<lgth2; j++ ) cur[j] = row[(unsigned char)seq2[j]];
+	}
+	for( j=1; j<lgth2+1; j++ ) { m[j] = cur[j-1]; mp[j] = 0; }
+
+	for( i=1; i<lgth1+1; i++ )
+	{
+		int *tmp = prev, mi, mpi, *ijppt = ijp[i];
+		const int *row = w->amino_int[(unsigned char)seq1[i]];
+		prev = cur; cur = tmp;
+		prev[0] = init[i-1];
+		for( j=0; j<lgth2; j++ ) cur[j] = row[(unsigned char)seq2[j]];   /* seq1[lgth1] is NUL: row 0 */
+		cur[0] = init[i];
+		mi = prev[0]; mpi = 0;
+		for( j=1; j<lgth2+1; j++ )
+		{
+			int pv = prev[j-1], wm = pv, ij = 0, g;
+			g = mi + pen;
+			if( g > wm ) { wm = g; ij = -( j - mpi ); }
+			if( pv > mi ) { mi = pv; mpi = j-1; }
+			mi += pen_ex;
+			g = m[j] + pen;
+			if( g > wm ) { wm = g; ij = i - mp[j]; }
+			if( pv > m[j] ) { m[j] = pv; mp[j] = i-1; }
+			m[j] += pen_ex;
+			if( first || maxwm < wm ) { maxwm = wm; endali = i; endalj = j; first = 0; }
+			if( wm < thr ) { ij = localstop; wm = thr; }
+			cur[j] += wm;
+			ijppt[j] = ij;
+		}
+	}
+	*endi = endali; *endj = endalj;
+	*maxwmpt = (double)maxwm;
+	return 1;
+}
+
+
+/* ---- local alignment, vector fill ------------------------------------------
+ *
+ * In L__align11 every predecessor of cell (i, j) comes from row i-1: the
+ * diagonal prev[j-1], the vertical state m[j] (a running maximum down the
+ * column of prev[j-1]) and the horizontal state mi (a running maximum along
+ * row i-1).  So a whole row can be computed at once: the vertical state per
+ * column, the horizontal one as a prefix maximum (shift steps within a
+ * block of 8 cells with AVX2 or 4 with NEON, and one carry between
+ * blocks).  The fill keeps every row's values (W) and the kind of move
+ * of each cell (K); the traceback recomputes the start of each gap on its
+ * path by replaying upstream's update rule over the stored values, so
+ * ties pick the same origin.
+ * Integer scores only (local_int_params); the idea is from the AVX2 and
+ * NEON fills of Josh Walker and Alan Rockefeller's MAFFT fork
+ * (core/l11_avx2.h, core/Lalign11.c).
+ */
+
+enum { LK_DIAG = 0, LK_H = 1, LK_V = 2, LK_STOP = 3 };
+
+typedef struct lfill {
+	int *W;                 /* (lgth1+1) rows of stride ints: the w row of each i */
+	unsigned char *K;       /* (lgth1+1) rows of stride kinds */
+	int stride, lgth1, lgth2, pen_ex, w0raw;   /* w0raw: row 0's w[0] before upstream overwrote it */
+	size_t capW, capK;
+	int *prof, *mv, *wrow;  /* per pair: score rows, vertical states, one row's wm */
+	size_t capP, capR;
+} lfill;
+
+static int lt_get( const lt_src *src, int i, int j )
+{
+	const lfill *f = src->lf;
+	if( i == 0 || j == 0 ) return src->localstop;
+	if( !f ) return src->ijp[i][j];
+	switch( f->K[(size_t)i*f->stride+j] )
+	{
+		case LK_DIAG: return 0;
+		case LK_STOP: return src->localstop;
+		case LK_H:
+		{
+			/* mi as upstream had it at cell j of row i */
+			const int *pw = f->W + (size_t)(i-1)*f->stride;
+			int jj, mi = pw[0], mpi = 0;
+			for( jj=1; jj<j; jj++ )
+			{
+				if( pw[jj-1] > mi ) { mi = pw[jj-1]; mpi = jj-1; }
+				mi += f->pen_ex;
+			}
+			return -( j - mpi );
+		}
+		default:
+		{
+			/* m[j] and mp[j] as upstream had them at row i */
+			int r, m = j == 1 ? f->w0raw : f->W[j-1], mp = 0;
+			for( r=1; r<i; r++ )
+			{
+				int pv = f->W[(size_t)(r-1)*f->stride+j-1];
+				if( pv > m ) { m = pv; mp = r-1; }
+				m += f->pen_ex;
+			}
+			return i - mp;
+		}
+	}
+}
+
+/* the integer parameters of local_align, if they apply: whole-number
+ * matrix, threshold and penalties, and every cell (a sum of at most
+ * lgth1+lgth2+2 bounded terms) inside +-2^29, which also keeps them above
+ * upstream's initial maximum of -999999999.9 */
+static int local_int_params( const pw_ws *w, const scoring *sc, double scoreoffset, int lgth1, int lgth2, int *thr )
+{
+	double dthr = -sc->offset + scoreoffset * 600;
+	long long bound;
+	if( !w->amino_int ) return 0;
+	if( !( dthr >= -1e6 && dthr <= 1e6 ) || dthr != (double)(int)dthr ) return 0;
+	*thr = (int)dthr;
+	bound = (long long)( lgth1 + lgth2 + 2 ) * ( w->maxabs + abs( sc->penalty ) + abs( sc->penalty_ex ) + abs( *thr ) );
+	return bound < ( 1LL << 29 );
+}
+
+#include "simd.h"
+#if defined( CMAFFT_SIMD_X86 ) || defined( CMAFFT_SIMD_NEON )
+#define LFILL_SIMD 1
+
+static void *grow_buf( void *p, size_t *cap, size_t need )
+{
+	if( need <= *cap ) return p;
+	free( p );
+	*cap = need + need / 4;
+	return xcalloc( *cap, 1 );
+}
+
+/* CMAFFT_LFILL_CHECK (tests): run the plain fill too and stop at the
+ * first difference from the vector one */
+static int lfill_check( void )
+{
+	static int on = -1;
+	int v = __atomic_load_n( &on, __ATOMIC_RELAXED );
+	if( v < 0 )
+	{
+		v = getenv( "CMAFFT_LFILL_CHECK" ) != NULL;
+		__atomic_store_n( &on, v, __ATOMIC_RELAXED );
+	}
+	return v;
+}
+
+#define LF_NEG ( -( 1 << 29 ) )
+
+/* The vector fill of local_align, nl cells at a time.  Rows of f->W and
+ * f->K have stride cells, column 0 and then blocks of nl cells from
+ * column 1; the cells after lgth2 are padding.  lfill_prep sets up the
+ * buffers, a score row per letter of seq1 (*slot: its row in f->prof)
+ * and row 0; the vector code fills rows 1..lgth1. */
+static void lfill_prep( const pw_ws *w, lfill *f, const scoring *sc, const char *seq1, const char *seq2,
+                        int nl, short slot[256] )
+{
+	int lgth1 = (int)strlen( seq1 ), lgth2 = (int)strlen( seq2 );
+	int stride = ( lgth2 + 1 + nl - 1 ) / nl * nl + nl;
+	int i, j, nslot = 0, *W, *mv;
+
+	f->stride = stride; f->lgth1 = lgth1; f->lgth2 = lgth2; f->pen_ex = sc->penalty_ex;
+	f->W = grow_buf( f->W, &f->capW, (size_t)( lgth1 + 1 ) * stride * sizeof( int ) );
+	f->K = grow_buf( f->K, &f->capK, (size_t)( lgth1 + 1 ) * stride );
+	W = f->W;
+
+	/* score rows for the letters of seq1 (and its terminating NUL, which
+	 * upstream's last match_calc reads) */
+	memset( slot, -1, 256 * sizeof( short ) );
+	for( i=0; i<=lgth1; i++ )
+		if( slot[(unsigned char)seq1[i]] < 0 ) slot[(unsigned char)seq1[i]] = (short)nslot++;
+	f->prof = grow_buf( f->prof, &f->capP, (size_t)nslot * stride * sizeof( int ) );
+	f->mv = grow_buf( f->mv, &f->capR, (size_t)4 * stride * sizeof( int ) );   /* mv, a row of wm, 2 rows for lfill_rows */
+	mv = f->mv;
+	for( i=0; i<256; i++ )
+		if( slot[i] >= 0 )
+		{
+			int *pr = f->prof + (size_t)slot[i] * stride;
+			const int *row = w->amino_int[i];
+			/* upstream's w row: cell j adds the score of seq2[j] (sic: cell
+			 * lgth2 adds to a value its match_calc never wrote, which nothing
+			 * reads back) */
+			for( j=0; j<lgth2; j++ ) pr[j] = row[(unsigned char)seq2[j]];
+			for( j=lgth2; j<stride; j++ ) pr[j] = 0;
+		}
+
+	/* row 0: w = match of seq1[0]; m[j] = w[j-1]; then w[0] = initverticalw[0] */
+	{
+		const int *pr = f->prof + (size_t)slot[(unsigned char)seq1[0]] * stride;
+		for( j=0; j<lgth2; j++ ) W[j] = pr[j];
+		for( j=lgth2; j<stride; j++ ) W[j] = LF_NEG;
+		f->w0raw = W[0];
+		for( j=1; j<=lgth2; j++ ) mv[j] = W[j-1];
+		for( j=lgth2+1; j<stride; j++ ) mv[j] = LF_NEG;
+		W[0] = w->amino_int[(unsigned char)seq2[0]][(unsigned char)seq1[0]];
+	}
+}
+
+/* upstream's maximum: the first cell, row by row, above all before; wrow
+ * holds row i's values (before the threshold) from column 1 */
+static void lfill_rowmax( int rowmax, int i, const int *wrow, int *maxwm, int *endi, int *endj )
+{
+	int j;
+	if( rowmax > *maxwm )
+	{
+		for( j=1; wrow[j] != rowmax; j++ ) ;
+		*maxwm = rowmax; *endi = i; *endj = j;
+	}
+}
+
+/* Each block of cells j0 .. j0+nl-1 of row i, from d = W[i-1][j-1] and
+ * the vertical state m = mv[j] (both of row i-1):
+ *   h_j = max( hc + (j-j0) pe, max_{j0<=t<j} d_t + (j-t) pe ), hc the
+ *         horizontal state carried from the block before (a prefix
+ *         maximum, by shifts of 1, 2, 4 lanes);
+ *   wm  = d; h + pen if greater; m + pen if greater (upstream's order);
+ *   mv  = max( m, d ) + pe;  kind: DIAG, H, V or STOP (wm < thr);
+ *   W[i][j] = score of row i at j + max( wm, thr ). */
+
+#ifdef CMAFFT_SIMD_X86
+#define LF_LANES 8
+
+/* As the NEON fill below: the horizontal state from a running maximum of
+ * u_t = W[i-1][t] - t pe kept in a vector (h_j = (j-1) pe + max_{t<=j-1}
+ * u_t, the same integers), offsets from tables.  The prefix maximum within
+ * a block: byte shifts within each 128-bit half with INT_MIN shifted in,
+ * then lane 3 into the upper half. */
+__attribute__(( target( "avx2" ), always_inline ))
+static inline __m128i lf_ablock( int j0, const int *pw, int *mv, int *wrow, int *cw, const int *pr,
+                                 const int *kx, const int *kp, __m256i *cm, __m256i *vmax,
+                                 __m256i mask, int masked, __m256i vpen, __m256i vpe, __m256i vthr, __m256i vneg )
+{
+	const __m256i nmin = _mm256_set1_epi32( INT_MIN );
+	const __m256i fill1 = _mm256_setr_epi32( INT_MIN, 0, 0, 0, INT_MIN, 0, 0, 0 );
+	const __m256i fill2 = _mm256_setr_epi32( INT_MIN, INT_MIN, 0, 0, INT_MIN, INT_MIN, 0, 0 );
+	__m256i d = _mm256_loadu_si256( (const __m256i *)( pw + j0 - 1 ) );
+	__m256i m = _mm256_loadu_si256( (const __m256i *)( mv + j0 ) );
+	__m256i u, x, hp, mp, wm, hgt, vgt, stop, kind;
+
+	u = _mm256_sub_epi32( d, _mm256_loadu_si256( (const __m256i *)( kx + j0 - 1 ) ) );
+	x = _mm256_max_epi32( u, _mm256_or_si256( _mm256_bslli_epi128( u, 4 ), fill1 ) );
+	x = _mm256_max_epi32( x, _mm256_or_si256( _mm256_bslli_epi128( x, 8 ), fill2 ) );
+	x = _mm256_max_epi32( x, _mm256_blend_epi32( nmin, _mm256_permutevar8x32_epi32( x, _mm256_set1_epi32( 3 ) ), 0xf0 ) );
+	x = _mm256_max_epi32( x, *cm );
+	*cm = _mm256_permutevar8x32_epi32( x, _mm256_set1_epi32( 7 ) );
+	hp = _mm256_add_epi32( x, _mm256_loadu_si256( (const __m256i *)( kp + j0 - 1 ) ) );   /* h + pen */
+
+	hgt = _mm256_cmpgt_epi32( hp, d );
+	wm = _mm256_max_epi32( d, hp );
+	mp = _mm256_add_epi32( m, vpen );
+	vgt = _mm256_cmpgt_epi32( mp, wm );
+	wm = _mm256_max_epi32( wm, mp );
+	_mm256_storeu_si256( (__m256i *)( mv + j0 ), _mm256_add_epi32( _mm256_max_epi32( m, d ), vpe ) );
+
+	_mm256_storeu_si256( (__m256i *)( wrow + j0 ), wm );
+	*vmax = _mm256_max_epi32( *vmax, masked ? _mm256_blendv_epi8( vneg, wm, mask ) : wm );
+
+	stop = _mm256_cmpgt_epi32( vthr, wm );
+	kind = _mm256_and_si256( hgt, _mm256_set1_epi32( LK_H ) );
+	kind = _mm256_blendv_epi8( kind, _mm256_set1_epi32( LK_V ), vgt );
+	kind = _mm256_blendv_epi8( kind, _mm256_set1_epi32( LK_STOP ), stop );
+	wm = _mm256_max_epi32( wm, vthr );
+	_mm256_storeu_si256( (__m256i *)( cw + j0 ),
+	                     _mm256_add_epi32( _mm256_loadu_si256( (const __m256i *)( pr + j0 ) ), wm ) );
+	return _mm_packs_epi32( _mm256_castsi256_si128( kind ), _mm256_extracti128_si256( kind, 1 ) );   /* 8 x int16 */
+}
+
+__attribute__(( target( "avx2" ) ))
+static void lfill_rows( const pw_ws *w, lfill *f, const scoring *sc, int thr, const char *seq1, const char *seq2,
+                        const short slot[256], int *endi, int *endj, int *maxwmpt )
+{
+	const int lgth1 = f->lgth1, lgth2 = f->lgth2, stride = f->stride, nb = ( lgth2 + 7 ) / 8;
+	const int pen = sc->penalty, pe = sc->penalty_ex;
+	int i, b, k, maxwm = INT_MIN, endali = 0, endalj = 0;
+	int *W = f->W, *mv = f->mv, *wrow = f->mv + stride, *kx = f->mv + 2*(size_t)stride, *kp = f->mv + 3*(size_t)stride;
+	unsigned char *K = f->K;
+	__m256i vpen = _mm256_set1_epi32( pen ), vpe = _mm256_set1_epi32( pe );
+	__m256i vthr = _mm256_set1_epi32( thr ), vneg = _mm256_set1_epi32( LF_NEG );
+	__m256i lastmask;   /* lanes of the last block that are real cells */
+	{
+		int nreal = lgth2 - ( nb - 1 ) * 8, l, mk[8];   /* 1..8 */
+		for( l=0; l<8; l++ ) mk[l] = l < nreal ? -1 : 0;
+		lastmask = _mm256_loadu_si256( (const __m256i *)mk );
+	}
+	for( k=0; k<stride; k++ ) { kx[k] = k * pe; kp[k] = k * pe + pen; }
+
+	for( i=1; i<=lgth1; i++ )
+	{
+		const int *pw = W + (size_t)( i-1 ) * stride;
+		int *cw = W + (size_t)i * stride;
+		unsigned char *ck = K + (size_t)i * stride;
+		const int *pr = f->prof + (size_t)slot[(unsigned char)seq1[i]] * stride;
+		__m256i vmax = vneg, cm = _mm256_set1_epi32( INT_MIN );
+
+		/* blocks 0 .. nb-2 in pairs, then the rest; the last one masked */
+		for( b=0; b+2<nb; b+=2 )
+		{
+			__m128i ka = lf_ablock( 1 + 8*b, pw, mv, wrow, cw, pr, kx, kp, &cm, &vmax, lastmask, 0, vpen, vpe, vthr, vneg );
+			__m128i kb = lf_ablock( 9 + 8*b, pw, mv, wrow, cw, pr, kx, kp, &cm, &vmax, lastmask, 0, vpen, vpe, vthr, vneg );
+			_mm_storeu_si128( (__m128i *)( ck + 1 + 8*b ), _mm_packs_epi16( ka, kb ) );
+		}
+		for( ; b<nb; b++ )
+		{
+			__m128i ka = lf_ablock( 1 + 8*b, pw, mv, wrow, cw, pr, kx, kp, &cm, &vmax, lastmask, b == nb-1, vpen, vpe, vthr, vneg );
+			_mm_storel_epi64( (__m128i *)( ck + 1 + 8*b ), _mm_packs_epi16( ka, ka ) );
+		}
+		cw[0] = w->amino_int[(unsigned char)seq2[0]][(unsigned char)seq1[i]];   /* initverticalw[i] */
+		{
+			__m128i h4 = _mm_max_epi32( _mm256_castsi256_si128( vmax ), _mm256_extracti128_si256( vmax, 1 ) );
+			h4 = _mm_max_epi32( h4, _mm_shuffle_epi32( h4, 0x4e ) );
+			h4 = _mm_max_epi32( h4, _mm_shuffle_epi32( h4, 0xb1 ) );
+			lfill_rowmax( _mm_cvtsi128_si32( h4 ), i, wrow, &maxwm, &endali, &endalj );
+		}
+	}
+	*endi = endali; *endj = endalj; *maxwmpt = maxwm;
+}
+
+#else   /* CMAFFT_SIMD_NEON */
+#define LF_LANES 4
+
+/* The horizontal state as a running maximum of u_t = W[i-1][t] - t pe:
+ *   h_j = (j-1) pe + max_{t<=j-1} u_t,
+ * the same integers as the carry above (max and + are exact, and
+ * local_int_params bounds |u_t| below 2^30).  The carry cm stays a vector
+ * (no move through a general register on the loop's critical path);
+ * kx[k] = k pe and kp[k] = k pe + pen are loads, not adds.  Two blocks
+ * per step, their 8 kinds one store. */
+static inline __attribute__(( always_inline )) int16x4_t lf_nblock( int j0, const int *pw, int *mv, int *wrow, int *cw, const int *pr,
+                                                                     const int *kx, const int *kp, int32x4_t *cm, int32x4_t *vmax,
+                                                                     uint32x4_t mask, int masked, int32x4_t vpen, int32x4_t vpe,
+                                                                     int32x4_t vthr, int32x4_t vneg )
+{
+	const int32x4_t nmin = vdupq_n_s32( INT_MIN );
+	int32x4_t d = vld1q_s32( pw + j0 - 1 ), m = vld1q_s32( mv + j0 );
+	int32x4_t u, x, hp, mp, wm, kind;
+	uint32x4_t hgt, vgt, stop;
+
+	u = vsubq_s32( d, vld1q_s32( kx + j0 - 1 ) );
+	x = vmaxq_s32( u, vextq_s32( nmin, u, 3 ) );   /* lane l gets lane l-1 */
+	x = vmaxq_s32( x, vextq_s32( nmin, x, 2 ) );
+	x = vmaxq_s32( x, *cm );
+	*cm = vdupq_laneq_s32( x, 3 );
+	hp = vaddq_s32( x, vld1q_s32( kp + j0 - 1 ) );   /* h + pen */
+
+	hgt = vcgtq_s32( hp, d );
+	wm = vmaxq_s32( d, hp );
+	mp = vaddq_s32( m, vpen );
+	vgt = vcgtq_s32( mp, wm );
+	wm = vmaxq_s32( wm, mp );
+	vst1q_s32( mv + j0, vaddq_s32( vmaxq_s32( m, d ), vpe ) );
+
+	vst1q_s32( wrow + j0, wm );
+	*vmax = vmaxq_s32( *vmax, masked ? vbslq_s32( mask, wm, vneg ) : wm );
+
+	stop = vcgtq_s32( vthr, wm );
+	kind = vandq_s32( vreinterpretq_s32_u32( hgt ), vdupq_n_s32( LK_H ) );
+	kind = vbslq_s32( vgt, vdupq_n_s32( LK_V ), kind );
+	kind = vbslq_s32( stop, vdupq_n_s32( LK_STOP ), kind );
+	wm = vmaxq_s32( wm, vthr );
+	vst1q_s32( cw + j0, vaddq_s32( vld1q_s32( pr + j0 ), wm ) );
+	return vmovn_s32( kind );
+}
+
+static void lfill_rows( const pw_ws *w, lfill *f, const scoring *sc, int thr, const char *seq1, const char *seq2,
+                        const short slot[256], int *endi, int *endj, int *maxwmpt )
+{
+	const int lgth1 = f->lgth1, lgth2 = f->lgth2, stride = f->stride, nb = ( lgth2 + 3 ) / 4;
+	const int pen = sc->penalty, pe = sc->penalty_ex;
+	int i, b, k, maxwm = INT_MIN, endali = 0, endalj = 0;
+	int *W = f->W, *mv = f->mv, *wrow = f->mv + stride, *kx = f->mv + 2*(size_t)stride, *kp = f->mv + 3*(size_t)stride;
+	unsigned char *K = f->K;
+	const int32x4_t vpen = vdupq_n_s32( pen ), vpe = vdupq_n_s32( pe );
+	const int32x4_t vthr = vdupq_n_s32( thr ), vneg = vdupq_n_s32( LF_NEG );
+	uint32x4_t lastmask;   /* lanes of the last block that are real cells */
+	{
+		int nreal = lgth2 - ( nb - 1 ) * 4, l;   /* 1..4 */
+		unsigned int mk[4];
+		for( l=0; l<4; l++ ) mk[l] = l < nreal ? 0xffffffffu : 0;
+		lastmask = vld1q_u32( mk );
+	}
+	for( k=0; k<stride; k++ ) { kx[k] = k * pe; kp[k] = k * pe + pen; }
+
+	for( i=1; i<=lgth1; i++ )
+	{
+		const int *pw = W + (size_t)( i-1 ) * stride;
+		int *cw = W + (size_t)i * stride;
+		unsigned char *ck = K + (size_t)i * stride;
+		const int *pr = f->prof + (size_t)slot[(unsigned char)seq1[i]] * stride;
+		int32x4_t vmax = vneg, cm = vdupq_n_s32( INT_MIN );
+
+		/* blocks 0 .. nb-2 in pairs, then the rest; the last one masked */
+		for( b=0; b+2<nb; b+=2 )
+		{
+			int16x4_t ka = lf_nblock( 1 + 4*b, pw, mv, wrow, cw, pr, kx, kp, &cm, &vmax, lastmask, 0, vpen, vpe, vthr, vneg );
+			int16x4_t kb = lf_nblock( 5 + 4*b, pw, mv, wrow, cw, pr, kx, kp, &cm, &vmax, lastmask, 0, vpen, vpe, vthr, vneg );
+			vst1_u8( ck + 1 + 4*b, vreinterpret_u8_s8( vmovn_s16( vcombine_s16( ka, kb ) ) ) );
+		}
+		for( ; b<nb; b++ )
+		{
+			int16x4_t ka = lf_nblock( 1 + 4*b, pw, mv, wrow, cw, pr, kx, kp, &cm, &vmax, lastmask, b == nb-1, vpen, vpe, vthr, vneg );
+			uint32_t k4 = vget_lane_u32( vreinterpret_u32_s8( vmovn_s16( vcombine_s16( ka, ka ) ) ), 0 );
+			memcpy( ck + 1 + 4*b, &k4, 4 );
+		}
+		cw[0] = w->amino_int[(unsigned char)seq2[0]][(unsigned char)seq1[i]];   /* initverticalw[i] */
+		lfill_rowmax( vmaxvq_s32( vmax ), i, wrow, &maxwm, &endali, &endalj );
+	}
+	*endi = endali; *endj = endalj; *maxwmpt = maxwm;
+}
+#endif
+
+/* the vector fill of local_align: endpoint and maximum as upstream finds
+ * them; f->W and f->K for lt_get */
+static void lfill_simd( pw_ws *w, lfill *f, const scoring *sc, int thr, const char *seq1, const char *seq2,
+                        int *endi, int *endj, int *maxwmpt )
+{
+	short slot[256];
+	lfill_prep( w, f, sc, seq1, seq2, LF_LANES, slot );
+	lfill_rows( w, f, sc, thr, seq1, seq2, slot, endi, endj, maxwmpt );
+}
+#endif
+
+static void lfill_free( lfill *f )
+{
+	free( f->W ); free( f->K ); free( f->prof ); free( f->mv );
+	memset( f, 0, sizeof *f );
 }
 
 static double local_align( pw_ws *w, const scoring *sc, double scoreoffset, char *seq1, char *seq2,
@@ -189,6 +670,7 @@ static double local_align( pw_ws *w, const scoring *sc, double scoreoffset, char
 	double localthr2 = -sc->offset + scoreoffset * 600;
 	double fpenalty = (double)sc->penalty, fpenalty_ex = (double)sc->penalty_ex;
 	char *r1, *r2;
+	lt_src src = { NULL, NULL, 0 };
 
 	if( sc->trywarp ) { fprintf( stderr, "cmafft: shift penalty is not supported with --localpair\n" ); exit( 1 ); }
 
@@ -197,6 +679,42 @@ static double local_align( pw_ws *w, const scoring *sc, double scoreoffset, char
 	pw_grow( w, lgth1, lgth2, 1 );
 	ijp = w->ijpi;
 	m = w->m; mp = w->mp;
+
+#ifdef LFILL_SIMD
+	{
+		int thr, imax;
+		if( cmafft_simd() && local_int_params( w, sc, scoreoffset, lgth1, lgth2, &thr ) )
+		{
+			if( !w->lf ) w->lf = xcalloc( 1, sizeof( lfill ) );
+			lfill_simd( w, w->lf, sc, thr, seq1, seq2, &endali, &endalj, &imax );
+			maxwm = (double)imax;
+			src.lf = w->lf;
+			if( lfill_check() )
+			{
+				int ei, ej, ii, jj, ls = lgth1+lgth2+1;
+				double sm;
+				lt_src s2 = { ijp, NULL, ls };
+				src.localstop = ls;
+				local_align_int( w, sc, scoreoffset, seq1, seq2, &ei, &ej, &sm );
+				if( ei != endali || ej != endalj || sm != maxwm )
+				{
+					fprintf( stderr, "LFILL end %d %d %g vs %d %d %g (%d x %d)\n", endali, endalj, maxwm, ei, ej, sm, lgth1, lgth2 );
+					exit( 1 );
+				}
+				for( ii=1; ii<=lgth1; ii++ ) for( jj=1; jj<=lgth2; jj++ )
+					if( lt_get( &src, ii, jj ) != lt_get( &s2, ii, jj ) )
+					{
+						fprintf( stderr, "LFILL cell %d %d: %d vs %d kind %d (%d x %d)\n", ii, jj, lt_get( &src, ii, jj ), lt_get( &s2, ii, jj ),
+						         w->lf->K[(size_t)ii*w->lf->stride+jj], lgth1, lgth2 );
+						exit( 1 );
+					}
+			}
+			goto traceback;
+		}
+	}
+#endif
+	if( local_align_int( w, sc, scoreoffset, seq1, seq2, &endali, &endalj, &maxwm ) )
+		goto traceback;
 
 	currentw = w->w1;
 	previousw = w->w2;
@@ -282,7 +800,11 @@ static double local_align( pw_ws *w, const scoring *sc, double scoreoffset, char
 		w->lastverticalw[i] = currentw[lgth2-1];
 	}
 
-	if( ijp[endali][endalj] == localstop )
+traceback:
+	localstop = lgth1+lgth2+1;
+	src.ijp = ijp;
+	src.localstop = localstop;
+	if( lt_get( &src, endali, endalj ) == localstop )
 	{
 		seq1[0] = 0;
 		seq2[0] = 0;
@@ -291,7 +813,7 @@ static double local_align( pw_ws *w, const scoring *sc, double scoreoffset, char
 		return 0.0;
 	}
 
-	ltracking( seq1, seq2, &r1, &r2, w->mseq1, w->mseq2, ijp, off1pt, off2pt, endali, endalj, localstop );
+	ltracking( seq1, seq2, &r1, &r2, w->mseq1, w->mseq2, &src, off1pt, off2pt, endali, endalj );
 	resultlen = (int)strlen( r1 );
 	if( alloclen < resultlen || resultlen > MAXRESULTLEN )
 	{
@@ -727,6 +1249,7 @@ typedef struct {
 	double **dist;
 	localhom **lh;
 	pw_thread *th;
+	int *rep;              /* first sequence with the same residues, or NULL */
 } pw_ctx;
 
 /* the preprocessing of pairlocalalign: ungapped copies, and copies
@@ -905,13 +1428,82 @@ static double pw_pair( pw_ctx *c, pw_thread *t, int i, int j, localhom *lhpt )
 	return 2.0;
 }
 
+/* pair (i, j) of pairwise_all repeats the earlier pair (rep i, rep j):
+ * the same residues in the same order give the same alignment */
+static int pw_copied( const pw_ctx *c, int i, int j )
+{
+	return c->rep && c->rep[i] < c->rep[j] && ( c->rep[i] != i || c->rep[j] != j );
+}
+
+typedef struct { const char *s; int i; } seq_idx;
+
+static int cmp_seqidx( const void *a, const void *b )
+{
+	const seq_idx *x = a, *y = b;
+	int r = strcmp( x->s, y->s );
+	if( r ) return r;
+	return ( x->i > y->i ) - ( x->i < y->i );
+}
+
+/* rep[i]: the first sequence equal to sequence i; NULL if all differ */
+static int *pw_find_repeats( char **bseq, int n )
+{
+	seq_idx *v = xcalloc( n, sizeof( seq_idx ) );
+	int *rep = xcalloc( n, sizeof( int ) ), i, ndup = 0;
+	for( i=0; i<n; i++ ) { v[i].s = bseq[i]; v[i].i = i; }
+	qsort( v, n, sizeof( seq_idx ), cmp_seqidx );
+	for( i=0; i<n; i++ )
+	{
+		if( i > 0 && !strcmp( v[i].s, v[i-1].s ) ) { rep[v[i].i] = rep[v[i-1].i]; ndup++; }
+		else rep[v[i].i] = v[i].i;
+	}
+	free( v );
+	if( !ndup ) { free( rep ); return NULL; }
+	return rep;
+}
+
+static void lh_copy_pair( localhom *dst, const localhom *src )
+{
+	localhom *d = dst;
+	const localhom *s = src;
+	*dst = *src;
+	dst->next = NULL;
+	if( src->last == src ) dst->last = dst;
+	for( s=src->next; s; s=s->next )
+	{
+		d->next = xcalloc( 1, sizeof( localhom ) );
+		d = d->next;
+		*d = *s;
+		d->next = NULL;
+		if( src->last == s ) dst->last = d;
+	}
+}
+
+static void pw_copy_row( void *vctx, int tid, int i )
+{
+	pw_ctx *c = vctx;
+	int j;
+	(void)tid;
+	for( j=i+1; j<c->nseq; j++ )
+	{
+		int si, sj;
+		if( !pw_copied( c, i, j ) ) continue;
+		si = c->rep[i]; sj = c->rep[j];
+		c->dist[i][j-i] = c->dist[si][sj-si];
+		if( c->lh ) lh_copy_pair( c->lh[i]+j-i, c->lh[si]+sj-si );
+	}
+}
+
 static void pw_row( void *vctx, int tid, int i )
 {
 	pw_ctx *c = vctx;
 	int j, j0 = c->rect ? c->norg : i+1, base = c->rect ? c->norg : i;
 	fprintf( stderr, "% 5d / %d\r", i, c->nseq );
 	for( j=j0; j<c->nseq; j++ )
+	{
+		if( !c->rect && pw_copied( c, i, j ) ) continue;
 		c->dist[i][j-base] = pw_pair( c, c->th + tid, i, j, c->lh ? c->lh[i]+j-base : NULL );
+	}
 }
 
 /* pairlocalalign -Y (alg 'Y', nadd > 0): local alignment of every existing
@@ -944,6 +1536,9 @@ void pairwise_all( const pairwise_opts *o, const scoring *sc, int nseq, char **s
 	fprintf( stderr, "All-to-all alignment.\n" );
 	pw_ctx_selfscores( &c );
 	pw_ctx_threads( &c, nthreads, 1 );
+	c.rep = pw_find_repeats( c.bseq, nseq );
 	par_for( nthreads, nseq-1, pw_row, &c );
+	if( c.rep ) par_for( nthreads, nseq-1, pw_copy_row, &c );
+	free( c.rep );
 	pw_ctx_free( &c, nthreads );
 }

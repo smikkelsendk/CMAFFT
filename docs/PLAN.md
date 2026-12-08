@@ -813,6 +813,98 @@ must be in stderr, a new `run_tests.sh` feature; fails against upstream)
 and `thread_many` (137 total); `make quick`; 30 m2 cases with `--thread
 1000`.
 
+### Ideas from the opt9 fork (2026-12-07)
+
+github.com/joshuaowalker/mafft (Walker and Rockefeller) speeds up
+upstream 7.526 with identical output.  Tried here, each kept only if the
+output stays identical and it is faster:
+
+- All-pairs local DP (`pairwise.c`): with integer scores (every matrix
+  entry whole, no -0.0, sums < 2^29) the fill runs in `int`, and as a
+  vector fill where there is one: on x86 AVX2 (one function with
+  `target("avx2")`, chosen at run time by `cmafft_simd()` in `simd.h`,
+  no `-mavx2` for the rest), on arm64 NEON (always).  Every predecessor
+  of a cell is in the row above (L__align11), so a row is 8 (AVX2) or 4
+  (NEON) cells at a time, the horizontal gap state a prefix maximum.
+  Only the move kind is stored per cell; the traceback recomputes gap
+  origins on its path with upstream's rule.  Otherwise (x86 without
+  AVX2, other CPUs, non-integer scores) the plain integer or double
+  fill.  `CMAFFT_NOSIMD` turns the vector fill off, `CMAFFT_LFILL_CHECK`
+  compares it with the plain fill cell by cell (both in CI on Linux x86
+  and arm64).
+- Duplicate sequences: pair (i, j) copies the localhom list of
+  (rep i, rep j), the first equal sequences, when rep i < rep j.
+- Refinement memo: a branch committed without a change is not run again
+  while the alignment is unchanged (a trial depends only on the
+  alignment and the branch; `cut` stays 0).
+- Refinement importance matrix (`lh_fill_imp_tracked`): kept zero
+  outside the cells written, cleared by the recorded row ranges instead
+  of zeroing length x length (about 20% of L-INS-i before), and read only
+  inside those ranges; the fill pairs residues through residue maps.
+- Match rows (`match_reuse`): a profile column bit-identical to an
+  earlier one (64-83% of the rows in refinement) copies its match row,
+  at most 16 MB per workspace; `dp_align_profile` and
+  `dp_align_profile_part`.
+- Not taken: an AVX2 refinement DP row (as the fork's): no gain over the
+  branch-free scalar row, about the same number of operations per cell.
+  Gathers for the importance row: memory bound, no gain.
+
+One thread, CPU seconds, against upstream's `--thread 0` (its
+`--thread 1` takes a different refinement path with different output):
+
+| case | upstream | fork (-mavx2) | before | after |
+|---|---|---|---|---|
+| ITS-like DNA 180 seqs, L-INS-1 (all-pairs) | 28.4 | 1.9 | 20.4 | 2.5 |
+| BAliBASE BB30013, L-INS-1 | 8.7 | 0.9 | 6.2 | 1.0 |
+| ITS-like DNA, L-INS-i | | 39.5 | 92.8 | 37.9 |
+| BB30013, L-INS-i | 22.1 | 5.4 | 11.9 | 4.7 |
+| BB30013, G-INS-i | | 12.0 | | 5.9 |
+| BB30013, FFT-NS-i | | | 7.2 | 5.6 |
+
+Identical: corpus (also with AVX2 off and checked), fuzz, BAliBASE
+2702/2702.
+
+Raspberry Pi 5 (Cortex-A76, 8 GB), static builds cross-compiled with
+aarch64-linux-gnu-gcc, one thread, CPU seconds (median), `--thread 0`;
+no throttling.  Outputs identical to upstream's x86 references (ITS and
+BB30013, L-INS-1 and L-INS-i), corpus 167/167 with NEON checked and off:
+
+| case | upstream | fork | CMAFFT NEON off | CMAFFT NEON |
+|---|---|---|---|---|
+| ITS-like DNA, L-INS-1 (all-pairs) | 55.2 | 11.6 | 37.7 | 13.8 |
+| BB30013, L-INS-1 | 16.9 | 4.6 | 14.3 | 5.2 |
+| BB30013, L-INS-i | 58.9 | 21.5 | 30.5 | 21.2 |
+| ITS-like DNA, L-INS-i | 541.1 | 180.7 | 207.8 | 189.9 |
+
+The fork's all-pairs fill was 13-16% faster on arm64 (same 4 x 32-bit
+lanes).  The difference was the loop: our horizontal carry went through a
+general register every block (on the critical path).  Now the carry is a
+running maximum of W[i-1][t] - t pe kept in a vector, the offsets come from
+tables, two blocks per step with one store of their kinds, the last
+block's mask outside the loop (same integers: max and + are exact).  Pi 5,
+old -> new, CPU seconds (median):
+
+| case | gcc | clang 23 | fork |
+|---|---|---|---|
+| ITS-like DNA, L-INS-1 | 13.7 -> 10.3 | 15.8 -> 10.8 | 11.6 |
+| BB30013, L-INS-1 | 5.1 -> 4.0 | 6.1 -> 4.5 | 4.6 |
+| BB30013, L-INS-i | 21.2 -> 20.4 | 21.0 -> 19.4 | 21.5 |
+| ITS-like DNA, L-INS-i | 182.1 -> 178.5 | | 180.7 |
+
+Identical on the Pi (ITS, BB30013, corpus checked cell by cell) and under
+qemu (corpus checked, 1600 edge cases, gcc and clang).
+
+The AVX2 fill had the same scalar carry (extract and broadcast every 8
+cells); the same rewrite there, the prefix maximum by byte shifts within
+each 128-bit half and one vpermd for the upper half.  i9-13900K, pinned
+to a P-core, CPU seconds (median): ITS-like L-INS-1 2.58 -> 1.85, BB30013
+L-INS-1 1.00 -> 0.87, BB30013 L-INS-i 4.67 -> 4.54; the fork 1.90 against
+1.99 on ITS-like L-INS-1 measured side by side (E-cores busy).  Selects as
+and/xor instead of vpblendvb (as the fork): no gain.  Clang (cross,
+`--target=aarch64-linux-gnu`, linked with the gcc cross linker) is also
+identical; its scalar code is faster than gcc's (NEON off: 34.8 against
+37.7 s on ITS L-INS-1).
+
 ### Lessons for M2+
 
 - Differential tests that link upstream's objects and simulate whole runs

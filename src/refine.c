@@ -718,10 +718,12 @@ static void run_trial( seg_run *r, trial_slot *t )
 			if( !t->shrink[i] ) t->shrink[i] = xcalloc( locnjob, sizeof( localhom * ) );
 		lh_shrink( t->memlist1, t->memlist2, c->lh, t->shrink );
 		lh_imp_reserve( &t->imp, length, length );
-		lh_fill_imp( t->imp.m, clus1, clus2, length, length, t->mseq1, t->mseq2, t->effarr1, t->effarr2,
-		             c->zeros, c->zeros, t->shrink, t->memlist1, t->memlist2, c->o->fastathreshold );
+		lh_fill_imp_tracked( &t->imp, clus1, clus2, t->mseq1, t->mseq2, t->effarr1, t->effarr2,
+		                     c->zeros, c->zeros, t->shrink, t->memlist1, t->memlist2, c->o->fastathreshold );
 		for( i=length-1; i>=0; i-- ) oimpmatch += t->imp.m[i][i];
 		t->mscore = oimpmatch + t->mscore;
+		fa.implo = t->imp.lo;
+		fa.imphi = t->imp.hi;
 		dp_falign_localhom( t->ws, c->sc, &fa, t->mseq1, t->mseq2, t->effarr1, t->effarr2, clus1, clus2,
 		                    c->alloclen, t->imp.m, &impmatch );
 	}
@@ -820,6 +822,15 @@ static void trial_committer( seg_run *r )
 	double tscore = 0.0, cut = 0.0;
 	double *history = xcalloc( (size_t)c->niter * locnjob * 2, sizeof( double ) );
 	const int cooling = 1;
+	/* memo: the outcome of branch (l, k) when it was last committed
+	 * without a change.  A trial depends only on the alignment and the
+	 * branch (cut stays 0), so while the alignment version is the same a
+	 * new trial of the branch would end the same way: it is not run. */
+	int *memo_ver = xcalloc( (size_t)locnjob * 2, sizeof( int ) );
+	double *memo_score = xcalloc( (size_t)locnjob * 2, sizeof( double ) );
+	char *memo_id = xcalloc( (size_t)locnjob * 2, 1 );
+	char *memo_ok = xcalloc( (size_t)locnjob * 2, 1 );
+#define MEMO_HIT( ll, kk ) ( memo_ok[(ll)*2+(kk)] && memo_ver[(ll)*2+(kk)] == r->version )
 
 #define HISTORY( it, ll, kk ) history[ ( (size_t)(it) * locnjob + (ll) ) * 2 + (kk) ]
 
@@ -836,6 +847,7 @@ static void trial_committer( seg_run *r )
 			trial_slot *f = NULL;
 			trial_at( gissue, locnjob, &it, &l, &k );
 			if( c->skip && c->skip[l][k] ) continue;
+			if( MEMO_HIT( l, k ) ) continue;
 			for( i=0; i<c->nslots; i++ ) if( c->slots[i].state == SLOT_FREE ) { f = c->slots + i; break; }
 			if( !f ) break;
 			f->l = l;
@@ -860,6 +872,20 @@ static void trial_committer( seg_run *r )
 		}
 		for( i=0; i<c->nslots; i++ )
 			if( c->slots[i].state != SLOT_FREE && c->slots[i].seq == gcommit ) t = c->slots + i;
+		if( MEMO_HIT( l, k ) )
+		{
+			if( t )
+			{
+				/* queued before the memo was stored (the same branch ends one
+				 * iteration and starts the next): drop it, waiting if it runs */
+				while( t->state == SLOT_RUNNING ) par_wait( r->sy );
+				t->state = SLOT_FREE;
+			}
+			tscore = memo_score[l*2+k];
+			fprintf( stderr, memo_id[l*2+k] ? " identical.   " : " rejected." );
+			converged++;
+			goto committed;
+		}
 		if( !t ) fatal( "refine: trial not queued" );
 		if( c->nworkers == 0 )
 		{
@@ -870,7 +896,6 @@ static void trial_committer( seg_run *r )
 			t->state = SLOT_DONE;
 		}
 		while( t->state != SLOT_DONE ) par_wait( r->sy );
-
 		if( t->identity )
 		{
 			tscore = t->mscore;
@@ -915,6 +940,16 @@ static void trial_committer( seg_run *r )
 				t->state = SLOT_FREE;
 			}
 		}
+		if( r->version == t->version )
+		{
+			/* not accepted (an accepted trial raised the version): the
+			 * alignment is unchanged, and tscore is the trial's mscore */
+			memo_ok[l*2+k] = 1;
+			memo_ver[l*2+k] = r->version;
+			memo_score[l*2+k] = tscore;
+			memo_id[l*2+k] = (char)t->identity;
+		}
+	committed:
 		fprintf( stderr, "\r" );
 
 		HISTORY( iterate, l, k ) = tscore;
@@ -949,7 +984,9 @@ static void trial_committer( seg_run *r )
 	par_broadcast( r->sy );
 	par_unlock( r->sy );
 #undef HISTORY
+#undef MEMO_HIT
 	free( history );
+	free( memo_ver ); free( memo_score ); free( memo_id ); free( memo_ok );
 }
 
 static void segment_thread( void *vctx, int tid )
