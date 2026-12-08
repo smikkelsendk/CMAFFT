@@ -813,6 +813,19 @@ must be in stderr, a new `run_tests.sh` feature; fails against upstream)
 and `thread_many` (137 total); `make quick`; 30 m2 cases with `--thread
 1000`.
 
+### v7.526-3 (2026-12-08)
+
+The speed work of the next section (developed on the quality branch as
+exp-jw-ideas), ported onto main as one commit (speed-port); quality's
+scoring_alias_matrix and half-matrix distances left out.  make gate on
+main's default build: corpus 140/140, fuzz 1550/1550, BAliBASE 2702/2702
+(threads 0 and 4); CI green on Linux x86-64/arm64, macOS arm64 (with the
+NEON fill checked cell by cell under clang) and Windows.  One thread, CPU
+seconds on a P-core, v7.526-2 -> v7.526-3: ITS-like L-INS-1 22.0 -> 2.0,
+L-INS-i 111.8 -> 49.3; BB30013 L-INS-i 14.1 -> 5.4, G-INS-i 8.9 -> 6.8,
+FFT-NS-i 10.4 -> 7.9.  (exp-jw-ideas is faster on BB30013 L-INS-i, 4.5 s:
+quality's own identical-output speedups, not on main.)
+
 ### Ideas from the opt9 fork (2026-12-07)
 
 github.com/joshuaowalker/mafft (Walker and Rockefeller) speeds up

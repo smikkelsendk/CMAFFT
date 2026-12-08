@@ -114,6 +114,11 @@ lowered to the core count (the output does not depend on it).
 `--quiet` hides the progress messages, as in MAFFT, but when a run fails
 CMAFFT still prints the error (MAFFT's `--quiet` discards it).
 
+The all-pairs alignment of L-INS-i uses vector instructions: AVX2 where the
+processor has it (checked when the program starts), NEON on arm64. The
+output does not depend on it; `CMAFFT_NOSIMD=1` in the environment turns it
+off.
+
 ### Supported
 
 FFT-NS-1/2, NW-NS-1/2, FFT-NS-i, NW-NS-i, L-INS-1/i, G-INS-1/i, E-INS-1/i,
@@ -141,7 +146,7 @@ Upstream MAFFT 7.526 is the oracle. Every test compares CMAFFT's output
 with MAFFT's, byte for byte.
 
 ```sh
-make test            # regression corpus: 137 cases against tests/expected/
+make test            # regression corpus: 140 cases against tests/expected/
 ```
 
 That needs nothing else. The deeper tests need the upstream sources and

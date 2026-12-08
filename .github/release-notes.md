@@ -7,18 +7,38 @@ CMAFFT is an independent port, not an official MAFFT release. Please cite
 MAFFT (Katoh & Standley 2013, *Mol. Biol. Evol.* 30:772-780) for the
 algorithms.
 
-## Changes since v7.526-1
+## Changes since v7.526-2
 
-Alignments and exit statuses are unchanged; both fixes concern runs that
-went wrong without saying so.
+Faster, with alignments and exit statuses unchanged (still identical to
+MAFFT's, byte for byte).
 
-- `--quiet` now shows the error when a run fails.  It still hides the
-  progress messages, but MAFFT's `--quiet` (and v7.526-1) also discarded
-  fatal errors, so a failed run printed nothing and only the exit status
-  told.
+- The all-pairs local alignment of L-INS-i (`--localpair`, and `--auto`
+  when it picks L-INS-i) runs on vector instructions: AVX2 on x86-64
+  processors that have it (chosen when the program starts; others run the
+  plain code), NEON on arm64 (Apple Silicon, Raspberry Pi, Graviton).
+- Iterative refinement (FFT-NS-i, L/G/E-INS-i) does less work per step.
+- Repeated sequences are aligned once in the all-pairs stage.
+
+One thread, CPU time on an Intel i9-13900K:
+
+| input | v7.526-2 | v7.526-3 |
+|---|---|---|
+| 180 ITS-like DNA sequences, L-INS-1 | 22.0 s | 2.0 s |
+| the same, L-INS-i | 111.8 s | 49.3 s |
+| BAliBASE BB30013 (protein), L-INS-i | 14.1 s | 5.4 s |
+| BB30013, G-INS-i | 8.9 s | 6.8 s |
+| BB30013, FFT-NS-i | 10.4 s | 7.9 s |
+
+Setting `CMAFFT_NOSIMD=1` turns the vector code off (same output, slower).
+The vector fill and the refinement ideas come from Josh Walker and Alan
+Rockefeller's fork of MAFFT (github.com/joshuaowalker/mafft).
+
+## Changes in v7.526-2
+
+- `--quiet` now shows the error when a run fails (MAFFT's `--quiet`
+  discards it).
 - A `--thread` (`--threadtb`, `--threadit`) count above the number of cores
-  is lowered to it.  Work space is allocated per thread up front, so e.g.
-  `--thread 100000` used 18 GB of memory on a three-sequence input.
+  is lowered to it.
 
 ## Downloads
 
