@@ -831,6 +831,16 @@ v7.526-2 -> v7.526-3: ITS-like L-INS-1 48.8 -> 10.3, L-INS-i 350.1 ->
 26.6, FFT-NS-i 44.0 -> 29.0.  On the Pi, identical: the port bundle
 (corpus + fuzz sets, 2534 cases) with gcc and clang, its 457 --thread 4
 cases 10 more times, ITS/BB30013 L-INS-1/i with --thread 4.
+Code review before the tag found one difference: with a positive local
+gap-open penalty (`--lop 1`, `--lop 0.5`) the vector fill aligned
+differently.  Its prefix maximum over the previous row also includes the
+diagonal cell itself (t = j-1), which upstream's running max leaves out;
+with pen <= 0 that candidate can never win (d + pen <= d, ties need >),
+with pen > 0 it does.  Positive penalties now take the plain integer fill.
+New corpus cases lop_pos_lins1_p / lop_pos_linsi_d (142 total) and fuzz
+set m3gap (local gap parameters of either sign; the unfixed build fails 2
+of its first 60 cases): fixed build 400/400, 100/100 with --thread 4,
+corpus 142/142 default, NOSIMD and LFILL_CHECK.
 
 ### Ideas from the opt9 fork (2026-12-07)
 

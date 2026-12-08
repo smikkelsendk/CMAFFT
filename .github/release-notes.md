@@ -14,7 +14,7 @@ MAFFT's, byte for byte).
 
 - The all-pairs local alignment of L-INS-i (`--localpair`, and `--auto`
   when it picks L-INS-i) runs on vector instructions: AVX2 on x86-64
-  processors that have it (chosen when the program starts; others run the
+  processors that have it (chosen at run time; others run the
   plain code), NEON on arm64 (Apple Silicon, Raspberry Pi, Graviton).
 - Iterative refinement (FFT-NS-i, L/G/E-INS-i) does less work per step.
 - Repeated sequences are aligned once in the all-pairs stage.

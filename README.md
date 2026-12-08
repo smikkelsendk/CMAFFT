@@ -115,7 +115,7 @@ lowered to the core count (the output does not depend on it).
 CMAFFT still prints the error (MAFFT's `--quiet` discards it).
 
 The all-pairs alignment of L-INS-i uses vector instructions: AVX2 where the
-processor has it (checked when the program starts), NEON on arm64. The
+processor has it (checked at run time), NEON on arm64. The
 output does not depend on it; `CMAFFT_NOSIMD=1` in the environment turns it
 off.
 
@@ -146,7 +146,7 @@ Upstream MAFFT 7.526 is the oracle. Every test compares CMAFFT's output
 with MAFFT's, byte for byte.
 
 ```sh
-make test            # regression corpus: 140 cases against tests/expected/
+make test            # regression corpus: 142 cases against tests/expected/
 ```
 
 That needs nothing else. The deeper tests need the upstream sources and
