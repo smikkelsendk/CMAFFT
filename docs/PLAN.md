@@ -841,6 +841,11 @@ New corpus cases lop_pos_lins1_p / lop_pos_linsi_d (142 total) and fuzz
 set m3gap (local gap parameters of either sign; the unfixed build fails 2
 of its first 60 cases): fixed build 400/400, 100/100 with --thread 4,
 corpus 142/142 default, NOSIMD and LFILL_CHECK.
+Under qemu (static arm64 builds of c2075df, gcc and clang): BAliBASE
+2697/2702 identical at threads 0 and 4 for each, the 5 others BB40049's
+slow modes (FFT-NS-i, L/G/E-INS-i, auto) over the 1800 s limit; rerun
+without a limit, all 5 identical for both compilers (1033-2236 s each).
+Threaded fuzz (9 sets x 50, --thread 4) 448/450, 2 timeouts.
 
 ### Ideas from the opt9 fork (2026-12-07)
 
