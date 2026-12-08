@@ -34,15 +34,15 @@ BAliBASE 3, the 24 inputs with at least 80 sequences, total time:
 
 | mode | MAFFT | CMAFFT, 1 thread | CMAFFT, 16 threads |
 |---|---|---|---|
-| `--auto` (L-INS-i here) | 146.5 s | 92.2 s (1.6x) | 21.7 s (6.8x) |
-| FFT-NS-2 (default) | 8.7 s | 2.5 s (3.5x) | 1.5 s (5.7x) |
-| FFT-NS-i | 77.8 s | 45.7 s (1.7x) | 12.9 s (6.0x) |
-| L-INS-i | 190.8 s | 117.1 s (1.6x) | 29.5 s (6.5x) |
-| G-INS-i | 176.7 s | 76.2 s (2.3x) | 24.3 s (7.3x) |
-| E-INS-i | 191.5 s | 137.6 s (1.4x) | 31.1 s (6.2x) |
-| `--parttree` | 8.9 s | 2.6 s (3.4x) | 2.3 s (3.9x) |
+| `--auto` (L-INS-i here) | 146.5 s | 31.9 s (4.6x) | 13.3 s (11x) |
+| FFT-NS-2 (default) | 8.7 s | 2.2 s (4.0x) | 1.5 s (5.9x) |
+| FFT-NS-i | 77.8 s | 36.3 s (2.1x) | 11.3 s (6.9x) |
+| L-INS-i | 190.8 s | 45.3 s (4.2x) | 18.9 s (10x) |
+| G-INS-i | 176.7 s | 59.8 s (3.0x) | 18.4 s (9.6x) |
+| E-INS-i | 191.5 s | 120.6 s (1.6x) | 25.0 s (7.7x) |
+| `--parttree` | 8.9 s | 2.2 s (4.0x) | 2.0 s (4.5x) |
 
-Larger inputs (HomFam families and others):
+Larger inputs (HomFam families and others; measured with v7.526-2):
 
 | input | MAFFT | CMAFFT, 1 thread | CMAFFT, 16 threads |
 |---|---|---|---|
@@ -50,8 +50,8 @@ Larger inputs (HomFam families and others):
 | `--auto`, HomFam rrm (27,610 sequences) | 225 s | 92 s (2.4x) | 12 s (19x) |
 | `--addfragments`, 300 aligned + 1000 fragments | 46.7 s | 32.6 s (1.4x) | 3.6 s (13x) |
 
-Expect roughly 1.5-3x on one thread and 4-12x with 16 threads, more on
-large inputs; very small inputs mostly gain MAFFT's script start-up time
+Expect roughly 2-4x on one thread (L-INS-i about 4x, E-INS-i less) and
+5-11x with 16 threads, more on large inputs; very small inputs mostly gain MAFFT's script start-up time
 (~0.2 s per run). Threads cost memory: with 16 threads a few hundred MiB on
 typical inputs (MAFFT single-threaded: tens of MiB), and 1-2 GiB for
 iterative refinement of long alignments (thousands of columns). Refinement

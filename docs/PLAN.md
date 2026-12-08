@@ -846,6 +846,12 @@ Under qemu (static arm64 builds of c2075df, gcc and clang): BAliBASE
 slow modes (FFT-NS-i, L/G/E-INS-i, auto) over the 1800 s limit; rerun
 without a limit, all 5 identical for both compilers (1033-2236 s each).
 Threaded fuzz (9 sets x 50, --thread 4) 448/450, 2 timeouts.
+README table remeasured (24 BAliBASE inputs >= 80 sequences, -j 1, idle
+i9-13900K, 168 x 2 runs identical), v7.526-2 -> v7.526-3, one thread / 16:
+auto 92.2 -> 31.9 / 21.7 -> 13.3, FFT-NS-2 2.5 -> 2.2 / 1.5 -> 1.5,
+FFT-NS-i 45.7 -> 36.3 / 12.9 -> 11.3, L-INS-i 117.1 -> 45.3 / 29.5 -> 18.9,
+G-INS-i 76.2 -> 59.8 / 24.3 -> 18.4, E-INS-i 137.6 -> 120.6 / 31.1 -> 25.0,
+parttree 2.6 -> 2.2 / 2.3 -> 2.0.  Peak RSS with 16 threads at most 390 MiB.
 
 ### Ideas from the opt9 fork (2026-12-07)
 

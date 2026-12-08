@@ -30,6 +30,11 @@ One thread, CPU time, v7.526-2 -> v7.526-3:
 | BB30013, G-INS-i | 8.9 -> 6.8 s | 36.9 -> 26.6 s |
 | BB30013, FFT-NS-i | 10.4 -> 7.9 s | 44.0 -> 29.0 s |
 
+BAliBASE 3, the 24 inputs with at least 80 sequences, total wall time on
+the i9-13900K, v7.526-2 -> v7.526-3 (MAFFT 7.526 in brackets): L-INS-i
+117.1 -> 45.3 s on one thread, 29.5 -> 18.9 s on 16 (190.8 s); G-INS-i
+76.2 -> 59.8 s (176.7 s); FFT-NS-i 45.7 -> 36.3 s (77.8 s).
+
 Setting `CMAFFT_NOSIMD=1` turns the vector code off (same output, slower).
 The vector fill and the refinement ideas come from Josh Walker and Alan
 Rockefeller's fork of MAFFT (github.com/joshuaowalker/mafft).
