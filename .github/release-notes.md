@@ -19,15 +19,16 @@ MAFFT's, byte for byte).
 - Iterative refinement (FFT-NS-i, L/G/E-INS-i) does less work per step.
 - Repeated sequences are aligned once in the all-pairs stage.
 
-One thread, CPU time on an Intel i9-13900K:
+One thread, CPU time, v7.526-2 -> v7.526-3:
 
-| input | v7.526-2 | v7.526-3 |
+| input | Intel i9-13900K | Raspberry Pi 5 |
 |---|---|---|
-| 180 ITS-like DNA sequences, L-INS-1 | 22.0 s | 2.0 s |
-| the same, L-INS-i | 111.8 s | 49.3 s |
-| BAliBASE BB30013 (protein), L-INS-i | 14.1 s | 5.4 s |
-| BB30013, G-INS-i | 8.9 s | 6.8 s |
-| BB30013, FFT-NS-i | 10.4 s | 7.9 s |
+| 180 ITS-like DNA sequences, L-INS-1 | 22.0 -> 2.0 s | 48.8 -> 10.3 s |
+| the same, L-INS-i | 111.8 -> 49.3 s | 350.1 -> 188.4 s |
+| BAliBASE BB30013 (protein), L-INS-1 | 6.8 -> 0.8 s | 14.6 -> 4.1 s |
+| BB30013, L-INS-i | 14.1 -> 5.4 s | 44.0 -> 20.6 s |
+| BB30013, G-INS-i | 8.9 -> 6.8 s | 36.9 -> 26.6 s |
+| BB30013, FFT-NS-i | 10.4 -> 7.9 s | 44.0 -> 29.0 s |
 
 Setting `CMAFFT_NOSIMD=1` turns the vector code off (same output, slower).
 The vector fill and the refinement ideas come from Josh Walker and Alan

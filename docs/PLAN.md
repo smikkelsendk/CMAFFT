@@ -825,6 +825,12 @@ seconds on a P-core, v7.526-2 -> v7.526-3: ITS-like L-INS-1 22.0 -> 2.0,
 L-INS-i 111.8 -> 49.3; BB30013 L-INS-i 14.1 -> 5.4, G-INS-i 8.9 -> 6.8,
 FFT-NS-i 10.4 -> 7.9.  (exp-jw-ideas is faster on BB30013 L-INS-i, 4.5 s:
 quality's own identical-output speedups, not on main.)
+Raspberry Pi 5 (gcc, static, one thread, CPU seconds, median),
+v7.526-2 -> v7.526-3: ITS-like L-INS-1 48.8 -> 10.3, L-INS-i 350.1 ->
+188.4; BB30013 L-INS-1 14.6 -> 4.1, L-INS-i 44.0 -> 20.6, G-INS-i 36.9 ->
+26.6, FFT-NS-i 44.0 -> 29.0.  On the Pi, identical: the port bundle
+(corpus + fuzz sets, 2534 cases) with gcc and clang, its 457 --thread 4
+cases 10 more times, ITS/BB30013 L-INS-1/i with --thread 4.
 
 ### Ideas from the opt9 fork (2026-12-07)
 
