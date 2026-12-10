@@ -1116,3 +1116,14 @@ SARS-CoV-2 placement identical to upstream at 1 and 8 threads; the
 rerun path checked with a test build whose limit was 3000 (the switch
 at the 18th of 40 sequences; --thread 0, 4, 8 identical).  Placement of
 200 genomes on 8 threads: 4.0 -> 0.67 s.
+
+### Open: --gep 1.0 --globalpair distances (found 2026-12-10)
+
+22 of 3000 random tiny DNA inputs (3-90 sequences of 4-30 nt) give a
+different alignment with `--gep 1.0 --globalpair` while both exit 0;
+v7.526-3 too.  Upstream is deterministic there (debug build and
+MALLOC_PERTURB_ give the same output).  The all-pairs distances already
+differ (input seed 308, row 0: upstream 901.25 2014 960 0.12518 25.2 ...,
+cmafft 901.25 2014 960.125 1825.2 1030 ...), so the guide trees differ.
+Only with a positive gap extension, where distances run past 900; not
+yet traced.
