@@ -602,10 +602,26 @@ void guide_tree_members_free( int n, int **members )
 	free( members );
 }
 
-void guide_tree_weights( int nseq, guide_step *steps, double *node )
+int guide_tree_weights( int nseq, guide_step *steps, double *node )
 {
 	int i, j, s;
 	double total, *rootnode, *eff;
+
+	/* Upstream (counteff_simple_double_nostatic_memsave) frees a step's
+	 * member list when its parent has read it; a stale tree whose child
+	 * step is read by two parents reads freed memory and crashes. */
+	if( nseq > 1 )
+	{
+		char *used = xcalloc( nseq-1, 1 );
+		for( i=0; i<nseq-1; i++ )
+			for( j=0; j<2; j++ )
+				if( steps[i].child[j] != -1 && used[steps[i].child[j]]++ )
+				{
+					free( used );
+					return -1;
+				}
+		free( used );
+	}
 
 	rootnode = xcalloc( nseq, sizeof( double ) );
 	eff = xcalloc( nseq, sizeof( double ) );
@@ -664,6 +680,7 @@ void guide_tree_weights( int nseq, guide_step *steps, double *node )
 
 	free( rootnode );
 	free( eff );
+	return 0;
 }
 
 /* ---- compact tree (compacttreegivendist, reformat_younger0_rec) -------- */

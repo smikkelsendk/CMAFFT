@@ -57,8 +57,10 @@ void guide_tree_leaf_order( int n, const guide_step *steps, int *order );
 
 /* Sequence weights from branch lengths (counteff_simple in MAFFT): each leaf
  * collects the length of every branch above it, halved per level, plus
- * 0.001; normalised to sum 1.  Negative branch lengths are set to 0. */
-void guide_tree_weights( int n, guide_step *steps, double *weight );
+ * 0.001; normalised to sum 1.  Negative branch lengths are set to 0.
+ * Returns -1 (weights not set) for a stale tree that uses one step as the
+ * child of two steps: upstream reads a freed list there and crashes. */
+int guide_tree_weights( int n, guide_step *steps, double *weight );
 
 /* Members of every step: members[k] is a -1 terminated list (side 0 first,
  * then side 1).  Free with guide_tree_members_free(). */

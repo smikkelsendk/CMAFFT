@@ -640,8 +640,7 @@ int progressive_align( const progressive_opts *o, const scoring *sc, int nseq, c
 		}
 		if( o->unweighted )
 			for( i=0; i<nseq; i++ ) eff[i] = 1.0;
-		else
-			guide_tree_weights( nseq, steps, eff );
+		else if( guide_tree_weights( nseq, steps, eff ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
 
 		if( o->merge )
 		{

@@ -458,7 +458,7 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 		for( i=0; i<nseq; i++ ) eff[i] = 1.0;
 	else
 	{
-		guide_tree_weights( nseq, steps, eff );
+		if( guide_tree_weights( nseq, steps, eff ) ) { fprintf( stderr, GUIDE_TREE_CRASH ); exit( 1 ); }
 		for( i=norg; i<nseq; i++ ) eff[i] /= (double)100;
 	}
 
