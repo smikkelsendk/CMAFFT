@@ -148,7 +148,7 @@ typedef struct {
 	int *utup, *ucnt;
 	int nthreads;
 	int **acc;             /* per thread: acc[j] for the current row */
-	hdist **mtx;
+	double **mtx;
 } kmer_index;
 
 static void index_build( kmer_index *x, int nseq, int tsize, int **pointt )
