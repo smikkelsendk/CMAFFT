@@ -1191,3 +1191,8 @@ with --thread 4 (x2 each) identical to upstream.
   traceback store would be a redesign; not taken.
 - Gate (corpus 143, fuzz, BAliBASE 386 x 7) and HomFam 2048-30000 (59
   families, FFT-NS-2 and auto, 1 and 16 threads) identical.
+- worldbench full (v7.526-5 -> this, i9-13900K): sars2-many (4000 genomes,
+  --auto) one thread 745 -> 339 s, 8 threads 551 -> 154 s wall; mito G-INS-i
+  same time, 8 threads 29.8 -> 27.0 GB peak.  Pi 5 check (self_tree x5,
+  bundle 2534 + t4 x3, ghf13 --thread 4) all identical.  Released as
+  v7.526-6.

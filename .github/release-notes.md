@@ -7,7 +7,22 @@ CMAFFT is an independent port, not an official MAFFT release. Please cite
 MAFFT (Katoh & Standley 2013, *Mol. Biol. Evol.* 30:772-780) for the
 algorithms.
 
-## Changes since v7.526-4
+## Changes since v7.526-5
+
+Faster on long sequences and safer with threads; output unchanged.
+
+- Merging large groups of long sequences (FFT-NS, `--auto` on whole
+  genomes) no longer slows down quadratically with the length of the
+  alignment. 4000 SARS-CoV-2 genomes, `--auto`, Intel i9-13900K:
+  745 -> 339 s on one thread, 551 -> 154 s wall with `--thread 8`
+  (MAFFT 7.526: 2129 s on one thread).
+- L-INS-i, G-INS-i and E-INS-i on long sequences need large DP matrices
+  for every thread (25 mitochondrial genomes, G-INS-i: ~4 GB per thread).
+  CMAFFT now uses fewer threads than asked where they would not fit in
+  half of the memory, instead of running out of it. On a Raspberry Pi 5
+  (8 GB), `--thread 4` on those genomes peaks at 5 GB (before: ~17 GB).
+
+## Changes in v7.526-5
 
 - With `--thread N`, the guide tree of large inputs (thousands of
   sequences) is built in parallel. Output unchanged; one thread unchanged.
