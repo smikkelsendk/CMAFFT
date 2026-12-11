@@ -1166,3 +1166,28 @@ output-changing aligner rule); 16s no change.
 Pi 5 (arm64, static gcc build): self_tree x5 0 mismatches, port bundle
 2534/2534 and its --thread 4 cases x3 identical, ghf13 FFT-NS-2 and auto
 with --thread 4 (x2 each) identical to upstream.
+
+### Issue round after v7.526-5 (2026-12-11; small fixes only)
+
+- Memory with threads: L/G/E-INS-i hold full DP matrices per thread
+  (mito-full G-INS-1, 25 x ~17,000 bases: 4.9 GB on one thread, +~4 GB per
+  thread; 8 threads 31 GB, no faster than 4 at 35 s).  tbfast now caps the
+  all-pairs threads (6.5 bytes/cell) and the merge threads (14 bytes/cell
+  of the longest sequence squared) to half the physical memory
+  (par_cap_memory).  x86 62 GB: 8 threads 31 -> 27.6 GB, same time; Pi 5
+  (8 GB) --thread 4: 5.0 GB, identical (uncapped it would need ~17 GB).
+- Long FFT merges (sars2 genomes): strcat of each aligned segment onto the
+  result rows was quadratic in the segments; alignable_region rebuilt the
+  column profiles of both groups for every anchor candidate (2.3 per merge).
+  Now an offset copy, and the profiles once per merge (64 columns at a time,
+  same addition order).  2000 sars2 genomes --auto: one thread 144.5 ->
+  132.4 s, 8 threads 56.1 -> 42.0 s; identical.  What stays serial is the DP
+  of the big top merges (dp_falign, gap counts): parallelising within one
+  merge would be a large change, not taken.
+- Pi thread scaling (L-INS-1 bb13: 4 threads 4.1 -> 10.8 CPU s): four
+  independent single-thread processes slow the same way (4.1 -> 10.5 s
+  each, not throttled), so it is the Pi's shared memory bandwidth: the fill
+  writes a 4-byte score and a flag per cell for the traceback.  A smaller
+  traceback store would be a redesign; not taken.
+- Gate (corpus 143, fuzz, BAliBASE 386 x 7) and HomFam 2048-30000 (59
+  families, FFT-NS-2 and auto, 1 and 16 threads) identical.
