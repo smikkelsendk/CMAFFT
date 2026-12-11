@@ -23,9 +23,10 @@ Biol. Evol.* 30:772-780) for the algorithms.
   own result is broken, CMAFFT stops with an error instead; see
   [below](#where-maffts-own-result-is-broken).)
 - **Faster, and deterministic with threads.** With `--thread N` the expensive
-  stages run in parallel and the output is still identical to the
-  single-threaded result, for every N. (MAFFT's own threaded iterative
-  refinement gives results that can vary between runs.)
+  stages (and the guide tree of large inputs) run in parallel and the output
+  is still identical to the single-threaded result, for every N. (MAFFT's
+  own threaded iterative refinement gives results that can vary between
+  runs.)
 
 ## Performance
 

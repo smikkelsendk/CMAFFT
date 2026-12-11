@@ -7,7 +7,14 @@ CMAFFT is an independent port, not an official MAFFT release. Please cite
 MAFFT (Katoh & Standley 2013, *Mol. Biol. Evol.* 30:772-780) for the
 algorithms.
 
-## Changes since v7.526-3
+## Changes since v7.526-4
+
+- With `--thread N`, the guide tree of large inputs (thousands of
+  sequences) is built in parallel. Output unchanged; one thread unchanged.
+  HomFam ghf13 (12,607 sequences), `--auto --thread 8`, Intel i9-13900K:
+  9.6 -> 7.8 s wall.
+
+## Changes in v7.526-4
 
 Faster again, with MAFFT's output unchanged, plus two bug fixes.
 
