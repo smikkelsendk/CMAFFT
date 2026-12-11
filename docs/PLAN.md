@@ -1149,3 +1149,20 @@ v7.526-3 -> v7.526-4, one thread / 16: auto 31.9 -> 24.9 / 13.3 -> 10.4,
 FFT-NS-2 2.2 -> 2.1 / 1.5 -> 1.5, FFT-NS-i 36.3 -> 22.5 / 11.3 -> 7.8,
 L-INS-i 45.3 -> 34.0 / 18.9 -> 14.3, G-INS-i 59.8 -> 30.2 / 18.4 -> 13.2,
 E-INS-i 120.6 -> 35.4 / 25.0 -> 14.2, parttree 2.2 -> 1.9 / 2.0 -> 2.0.
+
+### Threaded guide-tree clustering (after v7.526-4)
+
+IMAFFT f98a532 ported on CMAFFT's double half-matrices: the active clusters
+in an array, a spinning barrier, steps with fewer than 2048 active clusters
+in the calling thread, upstream's list loop on degenerate steps; k-mer
+distance normalisation by rows.  Output unchanged: self_tree (240 cases up
+to 4100 sequences, 1 and 4 threads, against the reference loop) 0
+mismatches, gate (corpus 143, fuzz sets, BAliBASE 386 x 7) identical,
+HomFam 2048-30000 sequences (59 families) FFT-NS-2 and auto at 1 and 16
+threads identical to upstream.  worldbench full, 8 threads: family (ghf13,
+12607 sequences, --auto) 9.6 -> 7.8 s; sars2-many no change (557 s; its
+time is in the long-sequence merges, and IMAFFT's lead there comes from an
+output-changing aligner rule); 16s no change.
+Pi 5 (arm64, static gcc build): self_tree x5 0 mismatches, port bundle
+2534/2534 and its --thread 4 cases x3 identical, ghf13 FFT-NS-2 and auto
+with --thread 4 (x2 each) identical to upstream.
