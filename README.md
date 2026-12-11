@@ -19,7 +19,9 @@ Biol. Evol.* 30:772-780) for the algorithms.
 - **Same results as MAFFT.** For every supported option the output is
   identical, byte for byte, to MAFFT 7.526 on Linux (checked on the BAliBASE 3
   benchmark in 7 modes and on tens of thousands of random cases; see
-  [Testing](#testing)), on every platform CMAFFT builds on.
+  [Testing](#testing)), on every platform CMAFFT builds on. (Where MAFFT's
+  own result is broken, CMAFFT stops with an error instead; see
+  [below](#where-maffts-own-result-is-broken).)
 - **Faster, and deterministic with threads.** With `--thread N` the expensive
   stages run in parallel and the output is still identical to the
   single-threaded result, for every N. (MAFFT's own threaded iterative
@@ -34,13 +36,13 @@ BAliBASE 3, the 24 inputs with at least 80 sequences, total time:
 
 | mode | MAFFT | CMAFFT, 1 thread | CMAFFT, 16 threads |
 |---|---|---|---|
-| `--auto` (L-INS-i here) | 146.5 s | 31.9 s (4.6x) | 13.3 s (11x) |
-| FFT-NS-2 (default) | 8.7 s | 2.2 s (4.0x) | 1.5 s (5.9x) |
-| FFT-NS-i | 77.8 s | 36.3 s (2.1x) | 11.3 s (6.9x) |
-| L-INS-i | 190.8 s | 45.3 s (4.2x) | 18.9 s (10x) |
-| G-INS-i | 176.7 s | 59.8 s (3.0x) | 18.4 s (9.6x) |
-| E-INS-i | 191.5 s | 120.6 s (1.6x) | 25.0 s (7.7x) |
-| `--parttree` | 8.9 s | 2.2 s (4.0x) | 2.0 s (4.5x) |
+| `--auto` (L-INS-i here) | 146.5 s | 24.9 s (5.9x) | 10.4 s (14x) |
+| FFT-NS-2 (default) | 8.7 s | 2.1 s (4.2x) | 1.5 s (5.9x) |
+| FFT-NS-i | 77.8 s | 22.5 s (3.5x) | 7.8 s (10x) |
+| L-INS-i | 190.8 s | 34.0 s (5.6x) | 14.3 s (13x) |
+| G-INS-i | 176.7 s | 30.2 s (5.9x) | 13.2 s (13x) |
+| E-INS-i | 191.5 s | 35.4 s (5.4x) | 14.2 s (13x) |
+| `--parttree` | 8.9 s | 1.9 s (4.6x) | 2.0 s (4.4x) |
 
 Larger inputs (HomFam families and others; measured with v7.526-2):
 
@@ -50,8 +52,8 @@ Larger inputs (HomFam families and others; measured with v7.526-2):
 | `--auto`, HomFam rrm (27,610 sequences) | 225 s | 92 s (2.4x) | 12 s (19x) |
 | `--addfragments`, 300 aligned + 1000 fragments | 46.7 s | 32.6 s (1.4x) | 3.6 s (13x) |
 
-Expect roughly 2-4x on one thread (L-INS-i about 4x, E-INS-i less) and
-5-11x with 16 threads, more on large inputs; very small inputs mostly gain MAFFT's script start-up time
+Expect roughly 3.5-6x on one thread and 6-14x with 16 threads, more on
+large inputs; very small inputs mostly gain MAFFT's script start-up time
 (~0.2 s per run). Threads cost memory: with 16 threads a few hundred MiB on
 typical inputs (MAFFT single-threaded: tens of MiB), and 1-2 GiB for
 iterative refinement of long alignments (thousands of columns). Refinement

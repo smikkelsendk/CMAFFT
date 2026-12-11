@@ -7,10 +7,52 @@ CMAFFT is an independent port, not an official MAFFT release. Please cite
 MAFFT (Katoh & Standley 2013, *Mol. Biol. Evol.* 30:772-780) for the
 algorithms.
 
-## Changes since v7.526-2
+## Changes since v7.526-3
 
-Faster, with alignments and exit statuses unchanged (still identical to
-MAFFT's, byte for byte).
+Faster again, with MAFFT's output unchanged, plus two bug fixes.
+
+- G-INS-i and E-INS-i run their all-pairs alignment on the vector code
+  (AVX2, NEON), and the iterative refinement steps are cheaper (on arm64
+  too).
+- Large inputs (FFT-NS-2, FFT-NS-i, `--auto` on thousands of sequences)
+  compute their distances and guide trees with less work.
+- Fixed: `--add` with long sequences (such as whole viral genomes) failed
+  with "hairetsu ga kowareta (nglen)" where MAFFT succeeds.
+- Fixed: `--addfragments`, `--addfull` and `--addlong` without a pair
+  option (as with `--auto`) ignored `--thread`.
+- Degenerate gap penalties, such as a positive `--gep` (a gap bonus):
+  where MAFFT itself works on garbled distances or crashes, CMAFFT now
+  stops with exit status 1 and says why, instead of reproducing the broken
+  result (README: "Where MAFFT's own result is broken").
+
+Real-world jobs on public data (`tools/worldbench.py` in the IMAFFT
+repository), Intel i9-13900K, CPU time on one thread, v7.526-3 -> v7.526-4
+(MAFFT 7.526 in brackets):
+
+| job | v7.526-3 -> v7.526-4 | MAFFT |
+|---|---|---|
+| 50 SARS-CoV-2 genomes, `--auto` | 1.9 -> 1.7 s | 3.3 s |
+| 4000 SARS-CoV-2 genomes, `--auto` | 1508 -> 765 s | 2129 s |
+| 1000 16S rRNA, FFT-NS-i | 337 -> 76 s | 361 s |
+| 300 fungal ITS, L-INS-i | 111 -> 57 s | 371 s |
+| 25 mammal mitogenomes, G-INS-i | 198 -> 67 s | 576 s |
+| 120 human kinase domains, E-INS-i | 125 -> 84 s | 450 s |
+| HomFam ghf13 (12,607 sequences), `--auto` | 90 -> 27 s | 157 s |
+| 4000 sequences `--add`ed to a curated alignment | 5.0 -> 2.8 s | 7.9 s |
+
+Placing 2000 SARS-CoV-2 genomes on the reference (`--auto --keeplength
+--addfragments`) with `--thread 8`: 37 -> 6.1 s wall (MAFFT 8.7 s).
+
+BAliBASE 3, the 24 inputs with at least 80 sequences, total wall time on
+one thread, v7.526-3 -> v7.526-4 (MAFFT 7.526 in brackets): `--auto`
+31.9 -> 24.9 s (146.5 s), FFT-NS-i 36.3 -> 22.5 s (77.8 s), L-INS-i
+45.3 -> 34.0 s (190.8 s), G-INS-i 59.8 -> 30.2 s (176.7 s), E-INS-i
+120.6 -> 35.4 s (191.5 s).
+
+## Changes in v7.526-3
+
+
+Faster, with alignments and exit statuses unchanged.
 
 - The all-pairs local alignment of L-INS-i (`--localpair`, and `--auto`
   when it picks L-INS-i) runs on vector instructions: AVX2 on x86-64
@@ -64,8 +106,8 @@ Each archive holds the `cmafft` executable, `LICENSE` and `README.md`.
 
 - One executable: no shell script, helper programs or temporary files.
 - Native Windows build.
-- Faster than MAFFT 7.526: about 1.5-3x on one thread, 4-12x with
-  `--thread 16` on BAliBASE and HomFam inputs, with output identical to
+- Faster than MAFFT 7.526: about 3.5-6x on one thread, 6-14x with
+  `--thread 16` on BAliBASE inputs, with output identical to
   the single-threaded run.
 - Supported: FFT-NS-1/2, NW-NS, FFT-NS-i, NW-NS-i, L/G/E-INS-1/i, `--auto`,
   `--parttree`/`--dpparttree`, `--large`, `--add*` (incl. `--addprofile`,

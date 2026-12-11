@@ -36,7 +36,7 @@
 #include "parallel.h"
 #include "kmer.h"
 
-#define CMAFFT_VERSION "v7.526-3 (cmafft)"
+#define CMAFFT_VERSION "v7.526-4 (cmafft)"
 
 /* ------------------------------------------------------------------------ */
 /* small helpers                                                             */

@@ -1135,3 +1135,17 @@ gep_stale_tree_d now expect the refusal (hand-written, `.manual` keeps
 `run_tests.sh -g` from overwriting them); fuzz_compare and the bundle
 runners count the refusal as expected.  3000 inputs x 7 modes: 0
 mismatches, 6000 refusals (405 where upstream exited 0); m3 1000/1000.
+
+### v7.526-4 (2026-12-11)
+
+The IMAFFT speed work that keeps MAFFT's output (vector fill for G/E-INS-i,
+refinement step overhead, NEON refinement fill, bit-mask SP scores, compact
+all-pairs rows, 6-mer inverted index, FFT row pools, alignable_region) and
+the fixes (--add nglen, threaded addsingle, freed member lists, hat2
+refusal).  Not taken: the threaded guide-tree clustering (written for
+IMAFFT's float half-matrices).  README table remeasured (24 BAliBASE
+inputs >= 80 sequences, -j 1, idle i9-13900K, 168 x 2 runs identical),
+v7.526-3 -> v7.526-4, one thread / 16: auto 31.9 -> 24.9 / 13.3 -> 10.4,
+FFT-NS-2 2.2 -> 2.1 / 1.5 -> 1.5, FFT-NS-i 36.3 -> 22.5 / 11.3 -> 7.8,
+L-INS-i 45.3 -> 34.0 / 18.9 -> 14.3, G-INS-i 59.8 -> 30.2 / 18.4 -> 13.2,
+E-INS-i 120.6 -> 35.4 / 25.0 -> 14.2, parttree 2.2 -> 1.9 / 2.0 -> 2.0.
