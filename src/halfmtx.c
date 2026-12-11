@@ -25,10 +25,35 @@ void halfmtx_free( double **m, int n )
 	free( m );
 }
 
+/* Upstream passes distances between its programs as text, "%#6.3f" read
+ * back six characters at a time; a wider value (100 or more, or -10 or
+ * less, e.g. from a positive --gep) shifts every value after it and the
+ * next stage works on garbage.  cmafft stops there instead. */
+#define HAT2_WIDE "\ncmafft: a distance (%g) does not fit MAFFT's distance table (6 characters);\n" \
+                  "upstream MAFFT would continue on corrupted distances here.  Check the gap penalties (e.g. --gep).\n"
+
+static void hat2_value_check( double v )
+{
+	char buf[64];
+	if( snprintf( buf, sizeof buf, "%#6.3f", v ) > 6 )
+	{
+		fprintf( stderr, HAT2_WIDE, v );
+		exit( 1 );
+	}
+}
+
+void halfmtx_hat2_check( double **m, int n )
+{
+	int i, j;
+	for( i=0; i<n; i++ )
+		for( j=i+1; j<n; j++ )
+			hat2_value_check( m[i][j-i] );
+}
+
 /* WriteFloatHat2_pointer_halfmtx + readhat2_pointer: values are written
  * with "%#6.3f", twelve per line and a line break after each row, and read
- * back six characters at a time (input_new), so a value wider than six
- * characters shifts the ones after it, as upstream. */
+ * back six characters at a time (input_new); a value wider than six
+ * characters would shift the ones after it, so cmafft exits 1 there. */
 double **halfmtx_hat2_roundtrip( double **m, int n )
 {
 	double **r = halfmtx_alloc( n );
@@ -41,6 +66,7 @@ double **halfmtx_hat2_roundtrip( double **m, int n )
 		for( j=i+1; j<n; j++ )
 		{
 			int w = snprintf( buf, sizeof buf, "%#6.3f", m[i][j-i] ), ijsa = j-i;
+			if( w > 6 ) hat2_value_check( m[i][j-i] );
 			if( ijsa % 12 == 0 || ijsa == n-i-1 ) buf[w++] = '\n';
 			if( len + w + 1 > cap )
 			{
@@ -75,6 +101,7 @@ double **rectmtx_hat2_roundtrip( double **m, int norg, int nadd )
 		for( j=0; j<nadd; j++ )
 		{
 			int w = snprintf( buf, sizeof buf, "%#6.3f", m[i][j] );
+			if( w > 6 ) hat2_value_check( m[i][j] );
 			if( (j+1) % 12 == 0 || j == nadd-1 ) buf[w++] = '\n';
 			if( len + w + 1 > cap )
 			{

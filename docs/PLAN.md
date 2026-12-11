@@ -1117,13 +1117,21 @@ rerun path checked with a test build whose limit was 3000 (the switch
 at the 18th of 40 sequences; --thread 0, 4, 8 identical).  Placement of
 200 genomes on 8 threads: 4.0 -> 0.67 s.
 
-### Open: --gep 1.0 --globalpair distances (found 2026-12-10)
+### --gep 1.0 --globalpair distances: refused (2026-12-11)
 
-22 of 3000 random tiny DNA inputs (3-90 sequences of 4-30 nt) give a
-different alignment with `--gep 1.0 --globalpair` while both exit 0;
-v7.526-3 too.  Upstream is deterministic there (debug build and
-MALLOC_PERTURB_ give the same output).  The all-pairs distances already
-differ (input seed 308, row 0: upstream 901.25 2014 960 0.12518 25.2 ...,
-cmafft 901.25 2014 960.125 1825.2 1030 ...), so the guide trees differ.
-Only with a positive gap extension, where distances run past 900; not
-yet traced.
+22 of 3000 random tiny DNA inputs (3-90 sequences of 4-30 nt) gave a
+different alignment with `--gep 1.0 --globalpair` while both exited 0
+(v7.526-3 too).  Cause: pairlocalalign hands the distances to tbfast as
+hat2 text ("%#6.3f", read back six characters at a time); with a gap
+bonus the distances run to 900-2000, every wider value shifts the rest
+of its row, and upstream builds its tree from garbled numbers (seed 308,
+row 0: 901.25 2014 960 0.12518 25.2 ... for 901.25 2014 960.125 1825.2
+1030 ...).  User decision: where upstream's result is itself broken,
+exit 1 instead of reproducing it.  halfmtx_hat2_check() after the tbfast
+all-pairs stage, and the two hat2 round trips (dvtditr, --add with
+pair options) now stop on a value wider than six characters instead of
+emulating the shift.  Corpus: gep_fmodel_gins1_d, gep_fmodel_ginsi_d and
+gep_stale_tree_d now expect the refusal (hand-written, `.manual` keeps
+`run_tests.sh -g` from overwriting them); fuzz_compare and the bundle
+runners count the refusal as expected.  3000 inputs x 7 modes: 0
+mismatches, 6000 refusals (405 where upstream exited 0); m3 1000/1000.

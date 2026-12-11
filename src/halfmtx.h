@@ -7,6 +7,8 @@ void halfmtx_free( double **m, int n );
 
 /* The matrix as read back from MAFFT's hat2 file (3 decimals). */
 double **halfmtx_hat2_roundtrip( double **m, int n );
+/* Exit 1 if a distance does not fit upstream's 6-character hat2 field. */
+void halfmtx_hat2_check( double **m, int n );
 
 /* WriteHat2_part_pointer + readhat2_doublehalf_part_pointer: the
  * rectangular matrix m[i][j] (norg x nadd) written with "%#6.3f", a line

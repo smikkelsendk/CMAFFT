@@ -140,13 +140,24 @@ CMAFFT refuses these with an error rather than guessing:
 (Q-INS-i, X-INS-i), MPI, `mafft-homologs`/`mafft-sparsecore` and the
 ASH/BLAST/FASTA/LAST-based options.
 
+### Where MAFFT's own result is broken
+
+CMAFFT exits with status 1 instead of reproducing a broken result. This
+only happens with degenerate gap penalties, such as a positive `--gep`
+(a gap bonus), where even identical sequences score below zero:
+- the pairwise distances do not fit MAFFT's six-character distance table
+  (a distance of 100 or more), so MAFFT carries on with garbled
+  distances: "does not fit MAFFT's distance table";
+- the guide tree cannot be built from the distances, where MAFFT crashes:
+  "upstream MAFFT crashes here".
+
 ## Testing
 
 Upstream MAFFT 7.526 is the oracle. Every test compares CMAFFT's output
 with MAFFT's, byte for byte.
 
 ```sh
-make test            # regression corpus: 142 cases against tests/expected/
+make test            # regression corpus: 143 cases against tests/expected/
 ```
 
 That needs nothing else. The deeper tests need the upstream sources and

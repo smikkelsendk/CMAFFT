@@ -369,6 +369,11 @@ def make_merge_input(rng):
     return text, table
 
 
+# cmafft stops where upstream would go on with distances too wide for its
+# 6-character hat2 text (user decision 2026-12-11): an expected outcome.
+REFUSAL = b"does not fit MAFFT's distance table"
+
+
 def run(cmd):
     """(status, stdout); a <input>.tree file (--treeout) and an
     <addfile>.map file (--mapout) are appended to stdout and removed, so
@@ -380,6 +385,8 @@ def run(cmd):
     except subprocess.TimeoutExpired:
         return "timeout", b""
     out = p.stdout
+    if p.returncode == 1 and REFUSAL in p.stderr:
+        return "refused", b""
     for path, tag in extra:
         if os.path.exists(path):
             with open(path, "rb") as f:
@@ -514,7 +521,7 @@ def one(case):
             os.remove(extra[1])
         return idx, True, opts, path, ref[0], ref[0]
     new = run([NEW] + NEW_EXTRA + opts + [path])
-    ok = ref == new
+    ok = ref == new or new[0] == "refused"
     if ok:
         os.remove(path)
         if extra:
@@ -556,7 +563,7 @@ def main():
         NEW_EXTRA[:] = ["--thread", str(a.thread)]
     os.makedirs(OUT, exist_ok=True)
     cases = [(i, a.s * 1000003 + i, a.options) for i in range(a.n)]
-    fails = skipped = big = nocache = 0
+    fails = skipped = big = nocache = refused = 0
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
         for idx, ok, opts, path, rrc, nrc in ex.map(one, cases):
             if rrc == "big":
@@ -568,13 +575,16 @@ def main():
             if rrc == "timeout":
                 skipped += 1
                 print(f"SKIP case {idx}: oracle timed out ({' '.join(opts)})")
+            if nrc == "refused":
+                refused += 1
             if not ok:
                 fails += 1
                 print(f"DIFF case {idx}: {' '.join(opts)} {path} (rc ref {rrc}, new {nrc})")
     n = a.n - big - nocache
     print(f"{n - fails - skipped}/{n - skipped} identical" + (f" ({skipped} skipped)" if skipped else "")
           + (f" ({big} over --max-size)" if big else "")
-          + (f" ({nocache} not in the cache)" if nocache else ""))
+          + (f" ({nocache} not in the cache)" if nocache else "")
+          + (f" ({refused} refused: distances too wide for MAFFT's table)" if refused else ""))
     sys.exit(1 if fails or (CACHE_ONLY[0] and nocache) else 0)
 
 

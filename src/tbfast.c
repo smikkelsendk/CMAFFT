@@ -397,6 +397,8 @@ int tbfast_align( const tbfast_opts *o, const scoring *scpair, const scoring *sc
 		po.store_localhom = constraint && po.store_localhom;
 		pairwise_all( &po, scpair, nseq, seq, dist, lh );
 	}
+	/* pairlocalalign hands these to tbfast as hat2 text */
+	halfmtx_hat2_check( dist, nseq );
 	if( lh )
 	{
 		lh_table_scale( lh, nseq, 600, 5.8 );

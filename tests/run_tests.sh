@@ -13,7 +13,9 @@
 # deterministic.  The exit code of the command and its stdout are compared;
 # stderr is kept in tests/out/ for inspection only, except that a case with
 # expected/<name>.errgrep must have that text in its stderr (cmafft only:
-# -g leaves .errgrep files alone).
+# -g leaves .errgrep files alone).  -g also skips cases with an
+# expected/<name>.manual file: hand-written expectations where cmafft
+# deliberately refuses what upstream does (the file says why).
 set -u
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
@@ -73,10 +75,16 @@ export -f run_case
 grep -vE '^[[:space:]]*(#|$)' "$here/cases.txt" |
 	sed -E 's/^[[:space:]]*([^ |]+)[[:space:]]*\|[[:space:]]*(.*)$/\1'"$(printf '\t')"'\2/' |
 	awk -F'\t' -v f="$filter" '$1 ~ f' >"$outdir/.cases"
+if [ $generate = 1 ]; then
+	while IFS=$'\t' read -r name args; do
+		[ -e "$here/expected/$name.manual" ] || printf '%s\t%s\n' "$name" "$args"
+	done <"$outdir/.cases" >"$outdir/.cases.gen"
+	mv "$outdir/.cases.gen" "$outdir/.cases"
+fi
 
 ncase=$(wc -l <"$outdir/.cases")
 echo "running $ncase cases with $cmd ($jobs parallel)"
-tr '\t' '\0' <"$outdir/.cases" | tr '\n' '\0' |
+[ -s "$outdir/.cases" ] && tr '\t' '\0' <"$outdir/.cases" | tr '\n' '\0' |
 	xargs -0 -n 2 -P "$jobs" bash -c 'run_case "$0" "$1"'
 
 if [ $generate = 1 ]; then
